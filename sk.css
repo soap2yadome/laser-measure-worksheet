@@ -148,3 +148,5 @@ dialog { max-width:calc(100vw - 16px); box-sizing:border-box; }
   .wh .sk-seg button { flex:1; }
   .wh-legend { font-size:11px; gap:8px; }
 }
+
+.nav-ft .nav-ren { color:var(--blue); }

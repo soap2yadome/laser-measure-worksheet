@@ -410,7 +410,7 @@ function navRender() {
         <div class="nav-th">${thumbSVG(s)}${pct === 100 ? `<span class="nav-done">✓</span>` : ""}${NAV.select ? `<span class="nav-ck">${picked ? "✓" : ""}</span>` : ""}</div>
         <div class="nav-nm">${esc(s.name)}</div>
         <div class="nav-pr"><div style="width:${pct}%"></div></div>
-        <div class="nav-ft"><small>${p.d}/${p.n}</small>${NAV.select ? "" : `<button class="nav-mm" data-mm="${s.id}" title="Measuring mode" aria-label="Measure ${esc(s.name)}">⤢</button><button class="nav-del" data-del="${s.id}" title="Delete room" aria-label="Delete ${esc(s.name)}">🗑</button>`}</div>
+        <div class="nav-ft"><small>${p.d}/${p.n}</small>${NAV.select ? "" : `<button class="nav-ren" data-ren="${s.id}" title="Rename room" aria-label="Rename ${esc(s.name)}">✎</button><button class="nav-mm" data-mm="${s.id}" title="Measuring mode" aria-label="Measure ${esc(s.name)}">⤢</button><button class="nav-del" data-del="${s.id}" title="Delete room" aria-label="Delete ${esc(s.name)}">🗑</button>`}</div>
       </div>`;
     }
     h += `</div>`;
@@ -432,7 +432,16 @@ function navRender() {
     c.onclick = go; c.onkeydown = (e) => { if (e.key === "Enter") go(); };
   });
   $("#navBody").querySelectorAll("[data-mm]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); closeNav(); selectSheet(b.dataset.mm); mmOpen(); }));
+  $("#navBody").querySelectorAll("[data-ren]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); renameRoom(b.dataset.ren); }));
   $("#navBody").querySelectorAll("[data-del]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); deleteRooms([b.dataset.del]); }));
+}
+function renameRoom(id) {
+  const s = sheets.find((x) => x.id === id); if (!s) return;
+  const n = (prompt("Room name", s.name) || "").trim();
+  if (!n || n === s.name) return;
+  s.name = n; save(); renderAll();
+  if (!$("#nav").classList.contains("hidden")) navRender();
+  toast("Renamed to " + n);
 }
 let lastDeleted = null;
 function deleteRooms(ids) {
