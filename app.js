@@ -346,7 +346,7 @@ async function connect(anyDevice) {
   } catch (e) {
     ble.wantConnected = false;
     log("Connect failed: " + e.name + ": " + e.message);
-    if (e.name === "NotFoundError" && /cancel/i.test(e.message)) { setConn("off", "Not connected"); showBleHelp(null); return; }
+    if (e.name === "NotFoundError" && /cancel/i.test(e.message)) { setConn("off", "GLM not connected"); showBleHelp(null); return; }
     setConn("off", "Connect failed");
     showBleHelp(e);
   }
@@ -458,7 +458,7 @@ async function onDisconnected() {
       try { await openGatt(); return; } catch (e) { log("Reconnect " + (i + 1) + " failed: " + e.message); }
     }
     setConn("off", "Disconnected (GLM asleep?). Tap Connect again.");
-  } else setConn("off", "Not connected");
+  } else setConn("off", "GLM not connected");
   renderActive();
 }
 function mtWrite(bytes) {

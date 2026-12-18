@@ -198,9 +198,10 @@ function dbxBadge(state) {
     busy: ["⟳", "Syncing…", "busy"], pending: ["⟳", "Changes not synced yet", "pending"], ok: ["✓", when ? "Synced " + when : "Synced", "ok"],
     err: ["!", DBX.err || "Sync problem", "err"], offline: ["⟳", "Offline: will sync later", "pending"],
   };
-  if (!dbxLinked()) { b.innerHTML = `<span class="sy-ic">⇅</span> Sync`; b.title = "Sync with Dropbox"; b.className = "sync"; return; }
+  if (!dbxLinked()) { b.innerHTML = `<span class="sy-ic">⇅</span> Set up sync`; b.title = "Sync with Dropbox"; b.className = "sync"; return; }
   const [ic, tip, cls] = map[state] || map.ok;
-  b.innerHTML = `<span class="sy-ic">${ic}</span> Sync`; b.title = tip; b.className = "sync " + cls;
+  const word = { busy: "Syncing", pending: "Sync waiting", ok: "Synced", err: "Sync failed", offline: "Offline" }[state] || "Synced";
+  b.innerHTML = `<span class="sy-ic">${ic}</span> ${word}`; b.title = tip; b.className = "sync " + cls;
 }
 function dbxMenu() {
   if (!dbxLinked()) return dbxLink();
