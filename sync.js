@@ -4,11 +4,13 @@
  */
 "use strict";
 
+const DBX_DEFAULT_KEY = "zhw9d7gh5ter2k0"; // public app key (PKCE: useless without the owner signing in)
 const DBX = {
   KEY: "glmws.dbx", DEL: "glmws.deleted", PATH: "/house.json",
-  st: Object.assign({ appKey: "", refresh: "", access: "", exp: 0, lastSync: 0, lastRev: "" }, load("glmws.dbx", {})),
+  st: Object.assign({ appKey: "zhw9d7gh5ter2k0", refresh: "", access: "", exp: 0, lastSync: 0, lastRev: "" }, load("glmws.dbx", {})),
   busy: false, timer: null, status: "", err: "",
 };
+if (!DBX.st.appKey) DBX.st.appKey = DBX_DEFAULT_KEY;
 const redirectURI = () => location.origin + location.pathname;
 function dbxSave() { localStorage.setItem(DBX.KEY, JSON.stringify(DBX.st)); }
 function dbxLinked() { return !!(DBX.st.appKey && DBX.st.refresh); }
@@ -82,7 +84,7 @@ async function pkce() {
 }
 async function dbxLink() {
   let key = DBX.st.appKey;
-  key = (prompt("Paste your Dropbox App key (from dropbox.com/developers/apps → your app → Settings)", key || "") || "").trim();
+  if (!key) key = (prompt("Paste your Dropbox App key (from dropbox.com/developers/apps → your app → Settings)", "") || "").trim();
   if (!key) return;
   DBX.st.appKey = key; dbxSave();
   const [ver, chal] = await pkce();
