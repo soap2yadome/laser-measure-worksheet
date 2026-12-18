@@ -98,19 +98,19 @@ table.ed td.act button { padding:4px 7px; }
   #app, dialog, #toast { display:none !important; }
   #printArea { display:block; color:#000; font-size:11px; }
   .pr-head { display:flex; justify-content:space-between; align-items:flex-end; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:6px; }
-  .pr-head h1 { font-size:17px; margin:0; }
+  .pr-head h1 { font-size:19px; margin:0; }
   .pr-meta { font-size:11px; }
   .pr-meta b { color:var(--blue); }
-  .pr-plan svg { width:100%; max-height:4.6in; }
+  .pr-plan svg { width:100%; height:100%; display:block; }
   .pr-note { color:#444; font-size:10px; margin:2px 0 6px; }
   table.pr { width:100%; border-collapse:collapse; margin-bottom:8px; page-break-inside:auto; }
-  table.pr th { background:#e8e8e8; text-align:left; border:1px solid #000; padding:3px 5px; font-size:10.5px; }
-  table.pr td { border:1px solid #000; padding:0 5px; height:24px; font-size:11px; }
+  table.pr th { background:#e8e8e8; text-align:left; border:1px solid #000; padding:4px 6px; font-size:11.5px; }
+  table.pr td { border:1px solid #000; padding:0 6px; height:27px; font-size:12px; }
   table.pr tr { page-break-inside:avoid; }
   table.pr td.c { font-weight:800; font-size:13px; width:44px; }
   table.pr td.g { color:#888; }
   table.pr td.v { color:var(--blue); font-weight:700; font-size:12px; }
-  .pr-sec { font-weight:700; font-size:12.5px; margin:8px 0 3px; }
+  .pr-sec { font-weight:700; font-size:13.5px; margin:8px 0 3px; }
 }
 
 .warn.help ol { margin:8px 0 6px 18px; padding:0; }

@@ -160,7 +160,7 @@ function planSVG(forPrint, filled) {
   const xs = o.pts.map((p) => p[0]), ys = o.pts.map((p) => p[1]);
   const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
   const span = Math.max(maxx - minx, maxy - miny, 60);
-  const pad = span * 0.2, fs = Math.max(span * 0.034, 5);
+  const pad = span * (forPrint ? 0.13 : 0.2), fs = Math.max(span * 0.034, 5);
   const vb = [minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad];
   const sgn = o.cw ? 1 : -1;
   let g = "";
@@ -713,7 +713,11 @@ function printSheet(filled, all) {
 }
 function sheetPrintHTML(s, filled) {
   let h = `<div class="pr-head"><h1>${esc(s.name)}: measurement worksheet${s.floor ? `<span style="font-weight:400;font-size:12px"> · ${esc(s.floor)}</span>` : ""}</h1><div class="pr-meta">Date: ${filled && s.date ? `<b>${esc(s.date)}</b>` : "____________"} &nbsp; Measured by: ${filled && s.measured_by ? `<b>${esc(s.measured_by)}</b>` : "____________"}</div></div>`;
-  h += `<div class="pr-plan">${planSVG(true, filled)}</div>`;
+  // size the plan to fill whatever the tables leave on a Letter page (10.1 in usable at 96 px/in)
+  let tableH = 0;
+  for (const kind of Object.keys(KINDS)) { const n = s.items.filter((i) => i.kind === kind).length; if (n) tableH += 30 + 26 + n * 28 + 10; }
+  const planH = Math.max(340, Math.min(720, 10.1 * 96 - 60 - 24 - tableH - 12));
+  h += `<div class="pr-plan" style="height:${planH}px">${planSVG(true, filled)}</div>`;
   h += `<div class="pr-note">Gray numbers are estimates. Door and window offsets run from the dotted corner of their wall to the near edge of the opening.</div>`;
   for (const kind of Object.keys(KINDS)) {
     const list = s.items.filter((i) => i.kind === kind); if (!list.length) continue;
