@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Laser Measure Worksheet</title>
+<meta name="theme-color" content="#1f4fbf">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand">Laser Measure Worksheet</div>
+    <select id="sheetSelect" aria-label="Worksheet"></select>
+    <div class="menu">
+      <button id="btnNew">New</button>
+      <button id="btnEdit">Edit room</button>
+      <button id="btnImport">Import</button>
+      <button id="btnExport">Export</button>
+      <button id="btnPrint">Print</button>
+      <button id="btnMore" aria-label="More">⋯</button>
+    </div>
+  </header>
+
+  <section class="conn">
+    <button id="btnConnect" class="primary">Connect GLM</button>
+    <span id="connDot" class="dot off"></span>
+    <span id="connStatus">Not connected</span>
+    <span class="spacer"></span>
+    <span id="lastReading" class="last"></span>
+  </section>
+  <div id="bleWarn" class="warn hidden"></div>
+
+  <main>
+    <section class="active card" id="activeCard"></section>
+    <section class="plan card"><div id="plan"></div>
+      <div class="sheetmeta">
+        <label>Date <input id="metaDate" type="date"></label>
+        <label>Measured by <input id="metaBy" type="text" placeholder="Name"></label>
+      </div>
+    </section>
+    <section class="items card" id="items"></section>
+  </main>
+
+  <details class="debug"><summary>Bluetooth log</summary><pre id="log"></pre></details>
+</div>
+
+<!-- Room editor -->
+<dialog id="dlgEdit">
+  <form method="dialog" class="dlg">
+    <h2>Edit room</h2>
+    <label class="row">Name <input id="edName" type="text"></label>
+    <p class="hint">Walls go clockwise around the room, starting anywhere. Pick the direction you walk along each wall on the plan (top of page = north). Estimates can be rough: they only shape the drawing and flag big differences.</p>
+    <div class="quick">Quick rectangle: <input id="qW" placeholder="width e.g. 12'6&quot;" size="10"> × <input id="qD" placeholder="depth" size="10"> <button type="button" id="btnRect">Make 4 walls</button></div>
+    <h3>Walls</h3>
+    <table class="ed"><thead><tr><th>Code</th><th>Description</th><th>Direction</th><th>Estimate</th><th></th></tr></thead><tbody id="edWalls"></tbody></table>
+    <button type="button" id="addWall">+ Wall</button> <span id="closure" class="hint"></span>
+    <h3>Doors &amp; windows</h3>
+    <table class="ed"><thead><tr><th>Code</th><th>Description</th><th>Type</th><th>Wall</th><th>Offset est.</th><th>Width est.</th><th>Offset from</th><th></th></tr></thead><tbody id="edOpen"></tbody></table>
+    <button type="button" id="addOpen">+ Door/window</button>
+    <h3>Other measurements</h3>
+    <table class="ed"><thead><tr><th>Code</th><th>Description</th><th>Estimate</th><th></th></tr></thead><tbody id="edExtra"></tbody></table>
+    <button type="button" id="addExtra">+ Measurement</button>
+    <div class="dlgbtns"><button value="cancel">Cancel</button> <button value="ok" class="primary" id="edSave">Save room</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgMore">
+  <form method="dialog" class="dlg small">
+    <h2>More</h2>
+    <label class="row">Show fractions to
+      <select id="optDenom"><option value="8">1/8"</option><option value="16">1/16"</option><option value="32">1/32"</option></select></label>
+    <label class="row"><input type="checkbox" id="optBeep"> Beep when a reading arrives</label>
+    <label class="row"><input type="checkbox" id="optAdvance"> Jump to the next blank after a reading</label>
+    <div class="morebtns">
+      <button type="button" id="btnDup">Duplicate this worksheet</button>
+      <button type="button" id="btnRename">Rename</button>
+      <button type="button" id="btnCsv">Export CSV</button>
+      <button type="button" id="btnClearVals">Clear all measurements</button>
+      <button type="button" id="btnDelete" class="danger">Delete worksheet</button>
+    </div>
+    <div class="dlgbtns"><button value="ok" class="primary">Done</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgPrint">
+  <form method="dialog" class="dlg small">
+    <h2>Print worksheet</h2>
+    <button type="button" id="printBlank" class="big">Blank worksheet (estimates in gray)</button>
+    <button type="button" id="printFilled" class="big">Filled-in worksheet</button>
+    <div class="dlgbtns"><button value="cancel">Close</button></div>
+  </form>
+</dialog>
+
+<input type="file" id="fileIn" accept=".json,application/json" hidden>
+<div id="printArea"></div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,602 @@
+/* Laser Measure Worksheet
+ * Build a room worksheet, then fill it from a Bosch GLM 50 C over Bluetooth
+ * (Web Bluetooth: Chrome/Edge on Windows, Chrome on Android) or by typing.
+ * Everything stays in this browser (localStorage) and in files you export.
+ */
+"use strict";
+
+// ---------- Bosch GLM BLE protocol (community reverse engineered) ----------
+const GLM_SERVICE = "02a6c0d0-0451-4000-b000-fb3210111989";
+const GLM_CHAR    = "02a6c0d1-0451-4000-b000-fb3210111989";
+const GLM_SYNC_ON = new Uint8Array([0xC0, 0x55, 0x02, 0x01, 0x00, 0x1A]);
+
+// ---------- field definitions ----------
+const KINDS = {
+  wall:   { group: "Walls", fields: [["len", "Length"]] },
+  door:   { group: "Doors", fields: [["off", "Offset"], ["w", "Width"], ["h", "Height"], ["trim", "Trim"]] },
+  window: { group: "Windows", fields: [["off", "Offset"], ["w", "Width"], ["h", "Height"], ["sill", "Sill height"]] },
+  extra:  { group: "Other measurements", fields: [["val", "Value"]] },
+};
+const DIRS = { E: [1, 0, "→ east"], S: [0, 1, "↓ south"], W: [-1, 0, "← west"], N: [0, -1, "↑ north"] };
+
+// ---------- state ----------
+const LS_SHEETS = "glmws.sheets.v1", LS_CUR = "glmws.current", LS_OPT = "glmws.opts";
+let sheets = load(LS_SHEETS, []);
+let opts = Object.assign({ denom: 16, beep: true, advance: true }, load(LS_OPT, {}));
+let cur = null;           // current sheet object
+let active = null;        // {id, k}
+let undoStack = [];
+let ble = { device: null, char: null, connected: false, lastPkt: "", lastPktT: 0, wantConnected: false };
+let lastReadingIn = null;
+
+function load(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
+function save() { localStorage.setItem(LS_SHEETS, JSON.stringify(sheets)); if (cur) localStorage.setItem(LS_CUR, cur.id); localStorage.setItem(LS_OPT, JSON.stringify(opts)); }
+const $ = (s) => document.querySelector(s);
+const uid = () => Math.random().toString(36).slice(2, 10);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2200); }
+
+// ---------- length formatting / parsing ----------
+function gcd(a, b) { return b ? gcd(b, a % b) : a; }
+function ftin(v, denom) {
+  if (v == null || isNaN(v)) return "";
+  denom = denom || opts.denom;
+  const neg = v < 0; v = Math.abs(v);
+  let t = Math.round(v * denom) / denom;
+  let ft = Math.floor(t / 12 + 1e-9);
+  let rem = t - ft * 12;
+  let whole = Math.floor(rem + 1e-9);
+  let num = Math.round((rem - whole) * denom);
+  if (num === denom) { whole += 1; num = 0; }
+  if (whole === 12) { ft += 1; whole = 0; }
+  let s = (ft ? ft + "' " : "") + whole;
+  if (num) { const g = gcd(num, denom); s += " " + num / g + "/" + denom / g; }
+  return (neg ? "-" : "") + s + '"';
+}
+function inchesOnly(v) { // 61 3/4"
+  if (v == null || isNaN(v)) return "";
+  const d = opts.denom; let t = Math.round(v * d) / d; let w = Math.floor(t + 1e-9); let n = Math.round((t - w) * d);
+  if (n === d) { w++; n = 0; }
+  let s = String(w); if (n) { const g = gcd(n, d); s += " " + n / g + "/" + d / g; } return s + '"';
+}
+function fmt(v, kind) { return v == null ? "" : (v < 96 && kind !== "wall") ? inchesOnly(v) : ftin(v); }
+function parseLen(str) {
+  if (str == null) return null;
+  let s = String(str).trim().toLowerCase().replace(/[’′]/g, "'").replace(/[”″]/g, '"').replace(/,/g, ".");
+  if (!s) return null;
+  let m;
+  if ((m = s.match(/^(-?\d*\.?\d+)\s*mm$/))) return +m[1] / 25.4;
+  if ((m = s.match(/^(-?\d*\.?\d+)\s*cm$/))) return +m[1] / 2.54;
+  if ((m = s.match(/^(-?\d*\.?\d+)\s*m$/))) return +m[1] / 0.0254;
+  let ft = 0, rest = s;
+  if ((m = s.match(/^(\d*\.?\d+)\s*(?:'|ft|feet)\s*-?\s*(.*)$/))) { ft = +m[1]; rest = m[2]; }
+  else if ((m = s.match(/^(\d+)\s*-\s*(\d.*)$/))) { ft = +m[1]; rest = m[2]; } // 11-2 1/2
+  rest = rest.replace(/("|in|inches|inch)\s*$/, "").trim();
+  let inch = 0;
+  if (rest) {
+    if ((m = rest.match(/^(\d*\.?\d+)?\s*(?:(\d+)\s*\/\s*(\d+))?$/)) && (m[1] || m[2])) {
+      if (m[1]) inch += +m[1];
+      if (m[2]) { if (+m[3] === 0) return null; inch += +m[2] / +m[3]; }
+    } else return null;
+  }
+  const v = ft * 12 + inch;
+  return isFinite(v) ? v : null;
+}
+
+// ---------- sheet model ----------
+function newSheet(name) {
+  return { format: "glm-worksheet/1", id: uid(), name: name || "New room", created: new Date().toISOString(),
+    date: new Date().toISOString().slice(0, 10), measured_by: "", items: [] };
+}
+function rectSheet(name, W, D) {
+  const s = newSheet(name);
+  s.items.push(item("wall", "N", "North wall", { dir: "E", est: W }));
+  s.items.push(item("wall", "E", "East wall", { dir: "S", est: D }));
+  s.items.push(item("wall", "S", "South wall", { dir: "W", est: W }));
+  s.items.push(item("wall", "W", "West wall", { dir: "N", est: D }));
+  s.items.push(item("extra", "Diag", "Diagonal, NW to SE corner", { est: Math.hypot(W, D) }));
+  s.items.push(item("extra", "Ceil", "Ceiling height", { est: 96 }));
+  return s;
+}
+function item(kind, code, label, extra) { return Object.assign({ id: uid(), kind, code, label, note: "", vals: {} }, extra || {}); }
+const walls = () => cur.items.filter((i) => i.kind === "wall");
+const fieldsOf = (it) => KINDS[it.kind].fields;
+function estOf(it, k) {
+  if (it.kind === "wall" && k === "len") return it.est;
+  if (it.kind === "extra" && k === "val") return it.est;
+  if ((it.kind === "door" || it.kind === "window") && k === "off") return it.estOff;
+  if ((it.kind === "door" || it.kind === "window") && k === "w") return it.estW;
+  return null;
+}
+function valOf(it, k) { const v = it.vals && it.vals[k]; return v ? v.in : null; }
+
+// ---------- geometry ----------
+function outline() {
+  // walk the walls; length = estimate, else measured, else 60"
+  let x = 0, y = 0; const pts = [[0, 0]]; const segs = [];
+  for (const w of walls()) {
+    const d = DIRS[w.dir] || DIRS.E;
+    const L = w.est || valOf(w, "len") || 60;
+    const nx = x + d[0] * L, ny = y + d[1] * L;
+    segs.push({ w, x0: x, y0: y, x1: nx, y1: ny, L });
+    x = nx; y = ny; pts.push([x, y]);
+  }
+  let area = 0;
+  for (const s of segs) area += s.x0 * s.y1 - s.x1 * s.y0;
+  return { pts, segs, gap: Math.hypot(x, y), cw: area >= 0 }; // y-down screen: positive = clockwise
+}
+
+// ---------- rendering ----------
+function renderAll() {
+  renderSheetSelect();
+  if (!cur) return;
+  $("#metaDate").value = cur.date || "";
+  $("#metaBy").value = cur.measured_by || "";
+  renderActive(); renderPlan(); renderItems();
+}
+function renderSheetSelect() {
+  const sel = $("#sheetSelect");
+  sel.innerHTML = sheets.map((s) => `<option value="${s.id}"${cur && s.id === cur.id ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+}
+function planSVG(forPrint, filled) {
+  const o = outline();
+  if (!o.segs.length) return `<svg viewBox="0 0 400 120"><text x="200" y="64" text-anchor="middle" fill="#888" font-size="16">No walls yet: use Edit room</text></svg>`;
+  const xs = o.pts.map((p) => p[0]), ys = o.pts.map((p) => p[1]);
+  const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
+  const span = Math.max(maxx - minx, maxy - miny, 60);
+  const pad = span * 0.2, fs = Math.max(span * 0.034, 5);
+  const vb = [minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad];
+  const sgn = o.cw ? 1 : -1;
+  let g = "";
+  const poly = o.pts.map((p) => p.join(",")).join(" ");
+  g += `<polygon points="${poly}" fill="#fafafa" stroke="none"/>`;
+  for (const s of o.segs) {
+    const isAct = !forPrint && active && active.id === s.w.id;
+    g += `<line x1="${s.x0}" y1="${s.y0}" x2="${s.x1}" y2="${s.y1}" stroke="${isAct ? "#1f4fbf" : "#111"}" stroke-width="${isAct ? span * 0.016 : span * 0.009}" stroke-linecap="square" data-id="${s.w.id}" class="wl"/>`;
+    const L = s.L, nx = sgn * (s.y1 - s.y0) / L, ny = sgn * -(s.x1 - s.x0) / L;
+    const mx = (s.x0 + s.x1) / 2, my = (s.y0 + s.y1) / 2;
+    const v = valOf(s.w, "len");
+    const showV = forPrint ? filled : true;
+    const sub = v != null && showV ? ftin(v) : (s.w.est ? "~" + ftin(s.w.est) : "");
+    const subCol = v != null && showV ? "#1f4fbf" : "#999";
+    const codeCol = isAct ? "#1f4fbf" : "#111";
+    let cx, cy, sx, sy, anchor = "middle";
+    if (Math.abs(nx) > 0.5) { // vertical wall: code and value stacked, beside the wall
+      anchor = nx < 0 ? "end" : "start";
+      cx = sx = mx + nx * fs * 0.7; cy = my - fs * 0.55; sy = my + fs * 0.6;
+    } else { // horizontal wall: code next to the wall, value further out
+      cx = sx = mx; cy = my + ny * fs * 1.0; sy = my + ny * fs * 2.05;
+    }
+    g += `<text x="${cx}" y="${cy}" font-size="${fs * 1.15}" font-weight="800" text-anchor="${anchor}" dominant-baseline="middle" fill="${codeCol}" data-id="${s.w.id}" class="wl">${esc(s.w.code)}</text>`;
+    if (sub) g += `<text x="${sx}" y="${sy}" font-size="${fs * 0.78}" text-anchor="${anchor}" dominant-baseline="middle" fill="${subCol}">${esc(sub)}</text>`;
+  }
+  // openings
+  for (const it of cur.items.filter((i) => i.kind === "door" || i.kind === "window")) {
+    const s = o.segs.find((q) => q.w.code === it.wall);
+    if (!s) continue;
+    const w = valOf(it, "w") || it.estW || 30;
+    let off = valOf(it, "off"); if (off == null) off = it.estOff; if (off == null) off = (s.L - w) / 2;
+    const fromEnd = it.from === "end";
+    const a = fromEnd ? s.L - off - w : off, b = a + w;
+    const ux = (s.x1 - s.x0) / s.L, uy = (s.y1 - s.y0) / s.L;
+    const p0 = [s.x0 + ux * a, s.y0 + uy * a], p1 = [s.x0 + ux * b, s.y0 + uy * b];
+    const isAct = !forPrint && active && active.id === it.id;
+    const col = it.kind === "door" ? "#c0392b" : "#0e7490";
+    g += `<line x1="${p0[0]}" y1="${p0[1]}" x2="${p1[0]}" y2="${p1[1]}" stroke="#fff" stroke-width="${span * 0.014}"/>`;
+    g += `<line x1="${p0[0]}" y1="${p0[1]}" x2="${p1[0]}" y2="${p1[1]}" stroke="${isAct ? "#1f4fbf" : col}" stroke-width="${span * (isAct ? 0.009 : 0.004)}" stroke-dasharray="${span * 0.012} ${span * 0.008}"/>`;
+    const nx = -sgn * (s.y1 - s.y0) / s.L, ny = sgn * (s.x1 - s.x0) / s.L; // inward
+    const c = [(p0[0] + p1[0]) / 2 + nx * fs * 1.2, (p0[1] + p1[1]) / 2 + ny * fs * 1.2];
+    g += `<text x="${c[0]}" y="${c[1]}" font-size="${fs}" font-weight="800" text-anchor="middle" dominant-baseline="middle" fill="${isAct ? "#1f4fbf" : col}" data-id="${it.id}" class="wl">${esc(it.code)}</text>`;
+    // mark the corner the offset is measured from
+    const corner = fromEnd ? [s.x1, s.y1] : [s.x0, s.y0];
+    if (isAct || forPrint) g += `<circle cx="${corner[0] + nx * fs * 0.6}" cy="${corner[1] + ny * fs * 0.6}" r="${fs * 0.32}" fill="${col}"/>`;
+  }
+  // corners
+  for (const p of o.pts.slice(0, -1)) g += `<circle cx="${p[0]}" cy="${p[1]}" r="${span * 0.006}" fill="#111"/>`;
+  if (o.gap > 1) {
+    const e = o.pts[o.pts.length - 1];
+    g += `<line x1="${e[0]}" y1="${e[1]}" x2="0" y2="0" stroke="#f59e0b" stroke-width="${span * 0.004}" stroke-dasharray="4 4"/>`;
+  }
+  // north arrow
+  const ax = vb[0] + vb[2] - pad * 0.45, ay = vb[1] + pad * 0.35;
+  g += `<g fill="#666"><path d="M${ax},${ay - fs} l${fs * 0.5},${fs * 1.2} l${-fs},0 z"/><text x="${ax}" y="${ay + fs * 1.1}" font-size="${fs * 0.8}" text-anchor="middle">N</text></g>`;
+  return `<svg viewBox="${vb.join(" ")}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,Arial">${g}</svg>`;
+}
+function renderPlan() {
+  $("#plan").innerHTML = planSVG(false);
+  $("#plan").querySelectorAll(".wl").forEach((el) => el.addEventListener("click", () => {
+    const it = cur.items.find((i) => i.id === el.dataset.id); if (!it) return;
+    const k = fieldsOf(it).find(([k]) => valOf(it, k) == null);
+    setActive(it.id, (k || fieldsOf(it)[0])[0]);
+  }));
+  $("#plan").querySelectorAll(".wl").forEach((el) => (el.style.cursor = "pointer"));
+}
+function renderItems() {
+  let h = "";
+  for (const kind of Object.keys(KINDS)) {
+    const list = cur.items.filter((i) => i.kind === kind);
+    if (!list.length) continue;
+    h += `<h3>${KINDS[kind].group}</h3>`;
+    for (const it of list) {
+      h += `<div class="item"><div class="ic">${esc(it.code)}</div><div class="il">${esc(it.label)}${it.wall ? ` <small>on ${esc(it.wall)}</small>` : ""}${it.note ? ` <small>· ${esc(it.note)}</small>` : ""}</div><div class="fields">`;
+      for (const [k, lab] of fieldsOf(it)) {
+        const v = valOf(it, k), isCur = active && active.id === it.id && active.k === k;
+        h += `<button class="fbtn${v != null ? " filled" : ""}${isCur ? " cur" : ""}" data-id="${it.id}" data-k="${k}"><span class="fl">${lab}</span>${v != null ? esc(fmt(v, it.kind)) : "—"}</button>`;
+      }
+      h += `</div></div>`;
+    }
+  }
+  if (!cur.items.length) h = `<p>This worksheet is empty. Tap <b>Edit room</b> to add walls, doors and other measurements.</p>`;
+  $("#items").innerHTML = h;
+  $("#items").querySelectorAll(".fbtn").forEach((b) => b.addEventListener("click", () => setActive(b.dataset.id, b.dataset.k)));
+}
+function renderActive(flash) {
+  const box = $("#activeCard");
+  const it = active && cur.items.find((i) => i.id === active.id);
+  if (!it) {
+    const done = allFields().every(([i, k]) => valOf(i, k) != null) && cur.items.length;
+    box.innerHTML = `<div class="what"><span class="desc">${done ? "Every blank is filled. Tap any value to re-measure it." : "Tap a value below or a wall on the plan to start."}</span></div>`;
+    return;
+  }
+  const lab = fieldsOf(it).find(([k]) => k === active.k)[1];
+  const v = valOf(it, active.k), e = estOf(it, active.k);
+  let diff = "";
+  if (v != null && e != null) { const d = v - e; diff = `<span class="diff ${Math.abs(d) > 3 ? "big" : "small"}">${d >= 0 ? "+" : "−"}${fmt(Math.abs(d), "x")} vs estimate</span>`; }
+  let hint = "";
+  if ((it.kind === "door" || it.kind === "window") && active.k === "off") hint = `From the ${it.from === "end" ? "far" : "near"} corner of ${esc(it.wall)} (dot on the plan) to the edge of the opening.`;
+  const src = v != null ? (it.vals[active.k].src === "ble" ? "from laser" : "typed") : "";
+  box.innerHTML = `
+    <div class="what"><span class="code">${esc(it.code)}</span><span class="desc">${esc(it.label)}</span><span class="field">${lab}</span>${e != null ? `<span class="est">estimate ${esc(fmt(e, it.kind))}</span>` : ""}</div>
+    ${hint ? `<div class="sub">${hint}</div>` : ""}
+    <div class="valrow ${flash ? "flash" : ""}">
+      <span class="bigval ${v == null ? "empty" : ""}">${v != null ? esc(fmt(v, it.kind)) : "waiting…"}</span>
+      <span class="sub">${v != null ? `${(v * 0.0254).toFixed(3)} m · ${v.toFixed(3)} in · ${src}` : (ble.connected ? "Press the measure button on the GLM" : "Connect the GLM or type a value")}</span>
+      ${diff}
+    </div>
+    <div class="valrow"><input class="manual" id="manual" placeholder="Type e.g. 11' 2 1/2&quot; or 134.5 or 3.41m" inputmode="text" autocomplete="off"><button id="btnSet">Set</button></div>
+    <div class="nav"><button id="btnPrev">◀ Prev</button><button id="btnNext">Next ▶</button><button id="btnUndo"${undoStack.length ? "" : " disabled"}>Undo</button><button id="btnClear">Clear</button></div>`;
+  const inp = $("#manual");
+  const setManual = () => { const x = parseLen(inp.value); if (x == null) { toast("Couldn't read that length"); return; } putValue(x, "manual"); };
+  $("#btnSet").onclick = setManual;
+  inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") setManual(); });
+  $("#btnPrev").onclick = () => step(-1);
+  $("#btnNext").onclick = () => step(1);
+  $("#btnUndo").onclick = undo;
+  $("#btnClear").onclick = () => { pushUndo(it, active.k); delete it.vals[active.k]; save(); renderAll(); };
+}
+function allFields() { const r = []; for (const it of orderedItems()) for (const [k] of fieldsOf(it)) r.push([it, k]); return r; }
+function orderedItems() { const r = []; for (const kind of Object.keys(KINDS)) r.push(...cur.items.filter((i) => i.kind === kind)); return r; }
+function setActive(id, k) { active = id ? { id, k } : null; renderActive(); renderPlan(); renderItems(); }
+function step(d) {
+  const all = allFields(); if (!all.length) return;
+  let i = active ? all.findIndex(([it, k]) => it.id === active.id && k === active.k) : -1;
+  i = (i + d + all.length) % all.length; setActive(all[i][0].id, all[i][1]);
+}
+function nextBlank() {
+  const all = allFields(); let i = active ? all.findIndex(([it, k]) => it.id === active.id && k === active.k) : -1;
+  for (let n = 1; n <= all.length; n++) { const [it, k] = all[(i + n) % all.length]; if (valOf(it, k) == null) return [it.id, k]; }
+  return null;
+}
+function pushUndo(it, k) { undoStack.push({ sheet: cur.id, id: it.id, k, prev: it.vals[k] ? Object.assign({}, it.vals[k]) : null }); if (undoStack.length > 100) undoStack.shift(); }
+function undo() {
+  const u = undoStack.pop(); if (!u) return;
+  const s = sheets.find((x) => x.id === u.sheet); const it = s && s.items.find((i) => i.id === u.id); if (!it) return;
+  if (u.prev) it.vals[u.k] = u.prev; else delete it.vals[u.k];
+  if (s !== cur) selectSheet(s.id);
+  active = { id: u.id, k: u.k }; save(); renderAll(); toast("Undone");
+}
+function putValue(inches, src) {
+  if (!cur) return;
+  if (!active) { const nb = nextBlank(); if (!nb) { toast("No blank left. Tap a value to replace it."); return; } active = { id: nb[0], k: nb[1] }; }
+  const it = cur.items.find((i) => i.id === active.id); if (!it) return;
+  pushUndo(it, active.k);
+  it.vals[active.k] = { in: Math.round(inches * 10000) / 10000, src, t: new Date().toISOString() };
+  save();
+  const filledId = active.id, filledK = active.k;
+  if (opts.advance) { const nb = nextBlank(); if (nb) active = { id: nb[0], k: nb[1] }; }
+  renderAll();
+  // brief confirmation of what was filled
+  toast(`${it.code} ${fieldsOf(it).find(([k]) => k === filledK)[1].toLowerCase()} = ${fmt(inches, it.kind)}`);
+  if (active && (active.id !== filledId || active.k !== filledK)) { /* moved on */ } else renderActive(true);
+}
+
+// ---------- Bluetooth ----------
+function log(msg) { const el = $("#log"); el.textContent = (new Date().toLocaleTimeString() + "  " + msg + "\n" + el.textContent).slice(0, 8000); }
+function setConn(state, text) {
+  const dot = $("#connDot"); dot.className = "dot " + (state === "on" ? "on" : state === "busy" ? "busy" : "off");
+  $("#connStatus").textContent = text;
+  $("#btnConnect").textContent = state === "on" ? "Disconnect" : "Connect GLM";
+}
+function bleSupported() { return !!(navigator.bluetooth && navigator.bluetooth.requestDevice); }
+async function connect() {
+  if (ble.connected) { ble.wantConnected = false; try { ble.device.gatt.disconnect(); } catch (e) {} return; }
+  if (!bleSupported()) { showBleWarn(); return; }
+  try {
+    setConn("busy", "Choose your GLM…");
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [GLM_SERVICE] }, { namePrefix: "GLM" }, { namePrefix: "Bosch" }],
+      optionalServices: [GLM_SERVICE],
+    });
+    ble.device = device; ble.wantConnected = true;
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    await openGatt();
+  } catch (e) {
+    log("Connect failed: " + e.message);
+    setConn("off", e.name === "NotFoundError" ? "Not connected" : "Connect failed: " + e.message);
+  }
+}
+async function openGatt() {
+  setConn("busy", "Connecting to " + (ble.device.name || "GLM") + "…");
+  const server = await ble.device.gatt.connect();
+  const svc = await server.getPrimaryService(GLM_SERVICE);
+  const ch = await svc.getCharacteristic(GLM_CHAR);
+  ble.char = ch;
+  ch.addEventListener("characteristicvaluechanged", onPacket);
+  await ch.startNotifications();
+  try { await (ch.writeValueWithoutResponse ? ch.writeValueWithoutResponse(GLM_SYNC_ON) : ch.writeValue(GLM_SYNC_ON)); }
+  catch (e) { await ch.writeValue(GLM_SYNC_ON); }
+  ble.connected = true;
+  setConn("on", "Connected: " + (ble.device.name || "GLM"));
+  log("Connected, sync mode on");
+  keepAwake(true);
+  renderActive();
+}
+async function onDisconnected() {
+  ble.connected = false; ble.char = null; keepAwake(false);
+  log("Disconnected");
+  if (ble.wantConnected) {
+    setConn("busy", "Lost connection, reconnecting…");
+    for (let i = 0; i < 5 && ble.wantConnected && !ble.connected; i++) {
+      await new Promise((r) => setTimeout(r, 1500 + i * 1500));
+      try { await openGatt(); return; } catch (e) { log("Reconnect " + (i + 1) + " failed: " + e.message); }
+    }
+    setConn("off", "Disconnected (GLM asleep?). Tap Connect again.");
+  } else setConn("off", "Not connected");
+  renderActive();
+}
+function onPacket(ev) {
+  const dv = ev.target.value; const b = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(" ");
+  log("rx " + hex);
+  if (b.length >= 11 && b[0] === 0xC0 && b[1] === 0x55 && b[2] === 0x10) {
+    const now = Date.now();
+    if (hex === ble.lastPkt && now - ble.lastPktT < 1500) return; // duplicate resend
+    ble.lastPkt = hex; ble.lastPktT = now;
+    const m = dv.getFloat32(7, true);
+    if (!isFinite(m) || m <= 0 || m > 250) { log("ignored value " + m); return; }
+    onReading(m / 0.0254);
+  }
+}
+function onReading(inches) {
+  lastReadingIn = inches;
+  $("#lastReading").textContent = "Last reading " + ftin(inches) + "  (" + (inches * 0.0254).toFixed(3) + " m)";
+  if (opts.beep) beep();
+  if (navigator.vibrate) navigator.vibrate(60);
+  putValue(inches, "ble");
+}
+let audioCtx = null;
+function beep() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = 1320; g.gain.value = 0.08; o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.09);
+  } catch (e) {}
+}
+let wakeLock = null;
+async function keepAwake(on) {
+  try { if (on && "wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; } } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && ble.connected) keepAwake(true); });
+function showBleWarn() {
+  const w = $("#bleWarn");
+  let why = "This browser can't use Bluetooth from a web page. Use Chrome or Edge on Windows, or Chrome on Android.";
+  if (!window.isSecureContext) why = "Bluetooth needs the page to be opened over https (the hosted link), not as a file.";
+  else if (/iPhone|iPad/.test(navigator.userAgent)) why = "iPhone and iPad browsers don't support Web Bluetooth. Use Android or a Windows laptop.";
+  w.textContent = why + " You can still type measurements in.";
+  w.classList.remove("hidden");
+}
+
+// ---------- room editor ----------
+let edDraft = null;
+function openEditor() {
+  edDraft = JSON.parse(JSON.stringify(cur));
+  $("#edName").value = edDraft.name;
+  drawEditor();
+  $("#dlgEdit").showModal();
+}
+function drawEditor() {
+  const wl = edDraft.items.filter((i) => i.kind === "wall");
+  const codes = wl.map((w) => w.code);
+  const rowBtns = (id) => `<td class="act"><button type="button" data-up="${id}">↑</button><button type="button" data-dn="${id}">↓</button><button type="button" data-del="${id}">✕</button></td>`;
+  $("#edWalls").innerHTML = wl.map((w) => `<tr data-id="${w.id}">
+    <td class="code"><input data-f="code" value="${esc(w.code)}"></td>
+    <td><input data-f="label" value="${esc(w.label)}"></td>
+    <td class="num"><select data-f="dir">${Object.entries(DIRS).map(([k, d]) => `<option value="${k}"${w.dir === k ? " selected" : ""}>${d[2]}</option>`).join("")}</select></td>
+    <td class="num"><input data-f="est" data-len="1" value="${w.est ? esc(ftin(w.est)) : ""}" placeholder="e.g. 11' 2&quot;"></td>${rowBtns(w.id)}</tr>`).join("");
+  const op = edDraft.items.filter((i) => i.kind === "door" || i.kind === "window");
+  $("#edOpen").innerHTML = op.map((d) => `<tr data-id="${d.id}">
+    <td class="code"><input data-f="code" value="${esc(d.code)}"></td>
+    <td><input data-f="label" value="${esc(d.label)}"></td>
+    <td class="num"><select data-f="kind"><option value="door"${d.kind === "door" ? " selected" : ""}>Door</option><option value="window"${d.kind === "window" ? " selected" : ""}>Window</option></select></td>
+    <td class="code"><select data-f="wall">${codes.map((c) => `<option${d.wall === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
+    <td class="num"><input data-f="estOff" data-len="1" value="${d.estOff != null ? esc(inchesOnly(d.estOff)) : ""}"></td>
+    <td class="num"><input data-f="estW" data-len="1" value="${d.estW != null ? esc(inchesOnly(d.estW)) : ""}"></td>
+    <td class="num"><select data-f="from"><option value="start"${d.from !== "end" ? " selected" : ""}>wall start</option><option value="end"${d.from === "end" ? " selected" : ""}>wall end</option></select></td>${rowBtns(d.id)}</tr>`).join("");
+  const ex = edDraft.items.filter((i) => i.kind === "extra");
+  $("#edExtra").innerHTML = ex.map((x) => `<tr data-id="${x.id}">
+    <td class="code"><input data-f="code" value="${esc(x.code)}"></td>
+    <td><input data-f="label" value="${esc(x.label)}"></td>
+    <td class="num"><input data-f="est" data-len="1" value="${x.est ? esc(ftin(x.est)) : ""}"></td>${rowBtns(x.id)}</tr>`).join("");
+  const dlg = $("#dlgEdit");
+  dlg.querySelectorAll("tr[data-id] [data-f]").forEach((el) => el.addEventListener("change", () => {
+    const it = edDraft.items.find((i) => i.id === el.closest("tr").dataset.id);
+    const f = el.dataset.f;
+    if (el.dataset.len) { const v = parseLen(el.value); if (el.value.trim() && v == null) { toast("Couldn't read that length"); return; } it[f] = v; }
+    else if (f === "code" && it.kind === "wall") { const old = it.code; it.code = el.value.trim(); edDraft.items.forEach((o) => { if (o.wall === old) o.wall = it.code; }); }
+    else it[f] = f === "code" ? el.value.trim() : el.value;
+    drawEditor();
+  }));
+  const move = (id, d) => { const i = edDraft.items.findIndex((x) => x.id === id); const kind = edDraft.items[i].kind; let j = i + d;
+    const same = (a, b) => (a === b) || ((a === "door" || a === "window") && (b === "door" || b === "window"));
+    while (j >= 0 && j < edDraft.items.length && !same(edDraft.items[j].kind, kind)) j += d;
+    if (j < 0 || j >= edDraft.items.length) return; const t = edDraft.items[i]; edDraft.items[i] = edDraft.items[j]; edDraft.items[j] = t; drawEditor(); };
+  dlg.querySelectorAll("[data-up]").forEach((b) => (b.onclick = () => move(b.dataset.up, -1)));
+  dlg.querySelectorAll("[data-dn]").forEach((b) => (b.onclick = () => move(b.dataset.dn, 1)));
+  dlg.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => { const it = edDraft.items.find((i) => i.id === b.dataset.del);
+    const n = Object.keys(it.vals || {}).length; if (n && !confirm(`${it.code} has ${n} measurement(s). Remove it?`)) return;
+    edDraft.items = edDraft.items.filter((i) => i.id !== b.dataset.del); drawEditor(); }));
+  // closure check
+  const saved = cur; cur = edDraft; const o = outline(); cur = saved;
+  $("#closure").textContent = wl.length ? (o.gap < 1 ? "Outline closes." : `Outline is open by ${ftin(o.gap)} (fine while estimating; the gap shows dashed on the plan).`) : "";
+}
+function nextCode(prefix, kind) { let n = 1; const have = new Set(edDraft.items.map((i) => i.code)); while (have.has(prefix + n)) n++; return prefix + n; }
+function bindEditor() {
+  $("#addWall").onclick = () => { const wl = edDraft.items.filter((i) => i.kind === "wall"); const last = wl[wl.length - 1];
+    const order = ["E", "S", "W", "N"]; const dir = last ? order[(order.indexOf(last.dir) + 1) % 4] : "E";
+    insertKind(item("wall", nextCode("Wall"), "", { dir, est: null })); };
+  $("#addOpen").onclick = () => { const wl = edDraft.items.filter((i) => i.kind === "wall"); if (!wl.length) { toast("Add walls first"); return; }
+    insertKind(item("door", nextCode("D"), "Door", { wall: wl[0].code, estOff: null, estW: 32, from: "start" })); };
+  $("#addExtra").onclick = () => insertKind(item("extra", nextCode("X"), "", { est: null }));
+  $("#btnRect").onclick = () => { const W = parseLen($("#qW").value), D = parseLen($("#qD").value);
+    if (!W || !D) { toast("Enter width and depth"); return; }
+    if (edDraft.items.some((i) => i.kind === "wall") && !confirm("Replace the current walls?")) return;
+    const r = rectSheet("", W, D); edDraft.items = edDraft.items.filter((i) => i.kind !== "wall").concat(r.items.filter((i) => i.kind === "wall"));
+    const wc = new Set(["N", "E", "S", "W"]); edDraft.items.forEach((i) => { if ((i.kind === "door" || i.kind === "window") && !wc.has(i.wall)) i.wall = "N"; });
+    if (!edDraft.items.some((i) => i.kind === "extra")) edDraft.items.push(...r.items.filter((i) => i.kind === "extra"));
+    drawEditor(); };
+  $("#edSave").onclick = (ev) => {
+    ev.preventDefault();
+    const codes = edDraft.items.map((i) => i.code); const dup = codes.find((c, i) => codes.indexOf(c) !== i);
+    if (dup) { toast(`Code ${dup} is used twice`); return; }
+    edDraft.name = $("#edName").value.trim() || edDraft.name;
+    const i = sheets.findIndex((s) => s.id === cur.id); sheets[i] = edDraft; cur = edDraft;
+    if (active && !cur.items.find((x) => x.id === active.id)) active = null;
+    save(); $("#dlgEdit").close(); renderAll();
+  };
+}
+function insertKind(it) {
+  const grp = (k) => (k === "window" ? "door" : k);
+  let idx = -1; edDraft.items.forEach((x, i) => { if (grp(x.kind) === grp(it.kind)) idx = i; });
+  if (idx < 0) edDraft.items.push(it); else edDraft.items.splice(idx + 1, 0, it);
+  drawEditor();
+}
+
+// ---------- import / export / print ----------
+function download(name, text, type) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: type || "application/json" }));
+  a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "worksheet";
+function summary(s) {
+  const out = { walls: {}, doors: {}, windows: {}, other: {} };
+  const f16 = (v) => (v == null ? "" : fmt(v, "x"));
+  for (const it of s.items) {
+    if (it.kind === "wall") { const v = valOf(it, "len"); out.walls[it.code] = { text: v != null ? ftin(v) : "", in: v }; }
+    else if (it.kind === "extra") { const v = valOf(it, "val"); out.other[it.code] = { label: it.label, text: v != null ? ftin(v) : "", in: v }; }
+    else {
+      const o = { wall: it.wall, offset_from: it.from === "end" ? "wall end" : "wall start" };
+      for (const [k, lab] of fieldsOf(it)) { const v = valOf(it, k); o[k] = { text: f16(v), in: v }; }
+      out[it.kind === "door" ? "doors" : "windows"][it.code] = o;
+    }
+  }
+  return out;
+}
+function exportJSON() {
+  const data = Object.assign({}, cur, { exported: new Date().toISOString(), summary: summary(cur) });
+  download(`${slug(cur.name)}-${cur.date || "undated"}.json`, JSON.stringify(data, null, 2));
+}
+function exportCSV() {
+  const rows = [["code", "description", "type", "wall", "field", "estimate_in", "measured_in", "measured_text", "source", "time"]];
+  for (const it of orderedItems()) for (const [k, lab] of fieldsOf(it)) {
+    const v = it.vals[k];
+    rows.push([it.code, it.label, it.kind, it.wall || "", lab, estOf(it, k) ?? "", v ? v.in : "", v ? fmt(v.in, it.kind) : "", v ? v.src : "", v ? v.t : ""]);
+  }
+  download(`${slug(cur.name)}-${cur.date || "undated"}.csv`, rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\r\n"), "text/csv");
+}
+function importFile(file) {
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const d = JSON.parse(rd.result);
+      if (d.format !== "glm-worksheet/1" || !Array.isArray(d.items)) throw new Error("Not a worksheet file");
+      delete d.summary; delete d.exported;
+      if (sheets.some((s) => s.id === d.id)) {
+        if (!confirm(`"${d.name}" is already here. Replace it with the file? (Cancel keeps both.)`)) { d.id = uid(); d.name += " (imported)"; }
+        else sheets = sheets.filter((s) => s.id !== d.id);
+      }
+      d.items.forEach((i) => { i.vals = i.vals || {}; i.id = i.id || uid(); });
+      sheets.push(d); selectSheet(d.id); toast("Imported " + d.name);
+    } catch (e) { alert("Couldn't import: " + e.message); }
+  };
+  rd.readAsText(file);
+}
+function printSheet(filled) {
+  const s = cur;
+  let h = `<div class="pr-head"><h1>${esc(s.name)}: measurement worksheet</h1><div class="pr-meta">Date: ${filled && s.date ? `<b>${esc(s.date)}</b>` : "____________"} &nbsp; Measured by: ${filled && s.measured_by ? `<b>${esc(s.measured_by)}</b>` : "____________"}</div></div>`;
+  h += `<div class="pr-plan">${planSVG(true, filled)}</div>`;
+  h += `<div class="pr-note">Gray numbers are estimates. Door and window offsets run from the dotted corner of their wall to the near edge of the opening.</div>`;
+  for (const kind of Object.keys(KINDS)) {
+    const list = s.items.filter((i) => i.kind === kind); if (!list.length) continue;
+    const flds = KINDS[kind].fields;
+    h += `<div class="pr-sec">${KINDS[kind].group}</div><table class="pr"><thead><tr><th>Code</th><th>Description</th>`;
+    if (kind === "wall" || kind === "extra") h += `<th>Estimate</th><th>Measured</th><th>Notes</th>`;
+    else h += `<th>Wall</th>` + flds.map(([, l]) => `<th>${l}</th>`).join("");
+    h += `</tr></thead><tbody>`;
+    for (const it of list) {
+      h += `<tr><td class="c">${esc(it.code)}</td><td>${esc(it.label)}</td>`;
+      if (kind === "wall" || kind === "extra") {
+        const k = flds[0][0], v = valOf(it, k), e = estOf(it, k);
+        h += `<td class="g">${e != null ? esc(ftin(e)) : ""}</td><td class="v" style="width:22%">${filled && v != null ? esc(ftin(v)) : ""}</td><td style="width:22%">${esc(it.note || "")}</td>`;
+      } else {
+        h += `<td>${esc(it.wall || "")} <span style="color:#888">(from ${it.from === "end" ? "end" : "start"})</span></td>` +
+          flds.map(([k]) => { const v = valOf(it, k), e = estOf(it, k); return filled && v != null ? `<td class="v">${esc(fmt(v, "x"))}</td>` : `<td class="g">${e != null ? "~" + esc(inchesOnly(e)) : ""}</td>`; }).join("");
+      }
+      h += `</tr>`;
+    }
+    h += `</tbody></table>`;
+  }
+  $("#printArea").innerHTML = h;
+  $("#dlgPrint").close();
+  setTimeout(() => window.print(), 50);
+}
+
+// ---------- sheets ----------
+function selectSheet(id) { cur = sheets.find((s) => s.id === id) || sheets[0] || null; active = null; save(); renderAll(); if (cur) { const nb = nextBlank(); if (nb) setActive(nb[0], nb[1]); } }
+function bind() {
+  $("#sheetSelect").onchange = (e) => selectSheet(e.target.value);
+  $("#btnConnect").onclick = connect;
+  $("#btnNew").onclick = () => { const name = prompt("Room name?", "New room"); if (!name) return; const s = newSheet(name); sheets.push(s); selectSheet(s.id); openEditor(); };
+  $("#btnEdit").onclick = openEditor;
+  $("#btnImport").onclick = () => $("#fileIn").click();
+  $("#fileIn").onchange = (e) => { if (e.target.files[0]) importFile(e.target.files[0]); e.target.value = ""; };
+  $("#btnExport").onclick = exportJSON;
+  $("#btnPrint").onclick = () => $("#dlgPrint").showModal();
+  $("#printBlank").onclick = () => printSheet(false);
+  $("#printFilled").onclick = () => printSheet(true);
+  $("#btnMore").onclick = () => { $("#optDenom").value = String(opts.denom); $("#optBeep").checked = opts.beep; $("#optAdvance").checked = opts.advance; $("#dlgMore").showModal(); };
+  $("#optDenom").onchange = (e) => { opts.denom = +e.target.value; save(); renderAll(); };
+  $("#optBeep").onchange = (e) => { opts.beep = e.target.checked; save(); };
+  $("#optAdvance").onchange = (e) => { opts.advance = e.target.checked; save(); };
+  $("#btnDup").onclick = () => { const c = JSON.parse(JSON.stringify(cur)); c.id = uid(); c.name += " (copy)"; c.items.forEach((i) => (i.vals = {})); c.date = new Date().toISOString().slice(0, 10); sheets.push(c); $("#dlgMore").close(); selectSheet(c.id); toast("Copied with blank measurements"); };
+  $("#btnRename").onclick = () => { const n = prompt("New name", cur.name); if (n) { cur.name = n; save(); renderAll(); } };
+  $("#btnCsv").onclick = exportCSV;
+  $("#btnClearVals").onclick = () => { if (confirm("Clear every measurement on this worksheet?")) { cur.items.forEach((i) => (i.vals = {})); undoStack = []; save(); $("#dlgMore").close(); selectSheet(cur.id); } };
+  $("#btnDelete").onclick = () => { if (!confirm(`Delete "${cur.name}"? Export it first if you want a copy.`)) return; sheets = sheets.filter((s) => s.id !== cur.id); if (!sheets.length) sheets.push(rectSheet("Example room", 144, 120)); $("#dlgMore").close(); selectSheet(sheets[0].id); };
+  $("#metaDate").onchange = (e) => { cur.date = e.target.value; save(); };
+  $("#metaBy").onchange = (e) => { cur.measured_by = e.target.value; save(); };
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || document.querySelector("dialog[open]")) return;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") { step(1); e.preventDefault(); }
+    if (e.key === "ArrowLeft" || e.key === "ArrowUp") { step(-1); e.preventDefault(); }
+    if ((e.ctrlKey || e.metaKey) && e.key === "z") { undo(); e.preventDefault(); }
+  });
+  bindEditor();
+}
+
+// ---------- start ----------
+bind();
+if (!sheets.length) sheets.push(rectSheet("Example room", 144, 120));
+selectSheet(localStorage.getItem(LS_CUR));
+if (!bleSupported() || !window.isSecureContext) showBleWarn();
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
