@@ -100,3 +100,12 @@
   #sheetSelect { flex:1 1 100%; max-width:none; }
   .menu button { padding:6px 10px; }
 }
+
+.sync { display:inline-flex; align-items:center; gap:6px; }
+.sync .sy-ic { font-weight:900; }
+.sync.ok .sy-ic { color:#16a34a; }
+.sync.busy .sy-ic { color:#1f4fbf; display:inline-block; animation: spin 1s linear infinite; }
+.sync.pending .sy-ic { color:#d97706; }
+.sync.err { border-color:#e7b7b1; } .sync.err .sy-ic { color:var(--red); }
+@keyframes spin { to { transform:rotate(360deg); } }
+.hint .bad { color:var(--red); }

@@ -15,3 +15,11 @@ GLM 50 C, community-documented protocol: service `02a6c0d0-0451-4000-b000-fb3210
 
 ## Worksheet file format
 `glm-worksheet/1` JSON: `{name, date, measured_by, items:[{kind: wall|door|window|extra, code, label, dir, est, wall, estOff, estW, from, vals:{field:{in, src, t}}}]}` (inches). Exports also carry a `summary` block keyed by code. A house file is `{format: "glm-house/1", sheets: [worksheet, ...]}`; each worksheet may carry a `floor`.
+
+## Dropbox sync (v10)
+
+Tap **Sync** to keep a phone and a PC on the same rooms. Each device signs in with Dropbox's own page (OAuth with PKCE, no secret, no password in the app) and syncs one file: `Dropbox/Apps/<your app>/house.json` (a normal glm-house/1 file you can also import).
+
+Merging: each room keeps the copy changed most recently for its walls, doors and names; readings merge one by one, newest wins, so readings taken on two devices are both kept. Deleted rooms are remembered so they don't come back. Sync runs a few seconds after each change, when the app opens, and when it comes back online.
+
+One-time setup: create a Dropbox app at dropbox.com/developers/apps (Scoped access, App folder), tick `files.content.read` and `files.content.write` on Permissions, add this site's address as an OAuth 2 Redirect URI on Settings, then paste the App key into the app when it asks. The key stays in that browser only.
