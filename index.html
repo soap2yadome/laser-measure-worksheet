@@ -7,15 +7,19 @@
 <meta name="theme-color" content="#1f4fbf">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="app.css?v=8">
-<link rel="stylesheet" href="mm.css?v=8">
+<link rel="stylesheet" href="app.css?v=9">
+<link rel="stylesheet" href="mm.css?v=9">
+<link rel="stylesheet" href="sk.css?v=9">
 </head>
 <body>
 <div id="app">
   <header class="top">
-    <div class="brand">Laser Measure Worksheet <small style="font-weight:400;color:#6b7280">v8</small></div>
+    <div class="brand">Laser Measure Worksheet <small style="font-weight:400;color:#6b7280">v9</small></div>
+    <button id="btnRooms" class="navbtn">▦ Rooms</button>
+    <button id="btnHome" class="navbtn">⌂ Whole home</button>
     <select id="sheetSelect" aria-label="Worksheet"></select>
     <div class="menu">
+      <button id="btnSketch">✎ Sketch</button>
       <button id="btnNew">New</button>
       <button id="btnEdit">Edit room</button>
       <button id="btnImport">Import</button>
@@ -106,7 +110,9 @@
 <input type="file" id="fileIn" hidden>
 <div id="printArea"></div>
 <div id="toast"></div>
-<script src="app.js?v=8"></script>
-<script src="mm.js?v=8"></script>
+<script src="app.js?v=9"></script>
+<script src="mm.js?v=9"></script>
+<script src="sk.js?v=9"></script>
+<script src="wh.js?v=9"></script>
 </body>
 </html>

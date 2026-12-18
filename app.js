@@ -44,7 +44,7 @@ function save() { localStorage.setItem(LS_SHEETS, JSON.stringify(sheets)); if (c
 const $ = (s) => document.querySelector(s);
 const uid = () => Math.random().toString(36).slice(2, 10);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2200); }
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.remove("act"); t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2200); }
 
 // ---------- length formatting / parsing ----------
 function gcd(a, b) { return b ? gcd(b, a % b) : a; }
@@ -687,10 +687,16 @@ function importText(text, name) {
     if (!text.startsWith("{")) throw new Error((name ? `"${name}" ` : "That ") + "isn't a JSON file. If it came from Dropbox, open it from the Files app or download it first.");
     const d = JSON.parse(text);
     let list;
+    if (d.format === "glm-layout/1" && Array.isArray(d.rooms)) { // room positions only: never touches measurements
+      let n = 0;
+      for (const r of d.rooms) { const s = sheets.find((x) => x.id === r.id) || sheets.find((x) => x.name === r.name && (x.floor || "") === (r.floor || "")); if (s && Array.isArray(r.pos)) { s.pos = r.pos; n++; } }
+      save(); renderAll(); toast(`Placed ${n} of ${d.rooms.length} rooms`); return;
+    }
     if (d.format === "glm-house/1" && Array.isArray(d.sheets)) list = d.sheets;
     else if (d.format === "glm-worksheet/1" && Array.isArray(d.items)) list = [d];
     else throw new Error("Not a worksheet or house file");
     const clash = list.filter((x) => sheets.some((s) => s.id === x.id));
+    for (const x of clash) { const s = sheets.find((q) => q.id === x.id); if (!s.pos && Array.isArray(x.pos)) s.pos = x.pos; }
     let replace = true;
     if (clash.length) replace = confirm(`${clash.length === 1 ? `"${clash[0].name}" is` : clash.length + " of these rooms are"} already here. Replace with the file's version? (Cancel keeps both.)`);
     for (const x of list) {
@@ -768,7 +774,7 @@ function bind() {
   $("#btnCsv").onclick = exportCSV;
   $("#btnPaste").onclick = () => { const t = prompt("Paste the whole file's text here"); if (t) { $("#dlgMore").close(); importText(t); } };
   $("#btnClearVals").onclick = () => { if (confirm("Clear every measurement on this worksheet?")) { cur.items.forEach((i) => (i.vals = {})); undoStack = []; save(); $("#dlgMore").close(); selectSheet(cur.id); } };
-  $("#btnDelete").onclick = () => { if (!confirm(`Delete "${cur.name}"? Export it first if you want a copy.`)) return; sheets = sheets.filter((s) => s.id !== cur.id); if (!sheets.length) sheets.push(rectSheet("Example room", 144, 120)); $("#dlgMore").close(); selectSheet(sheets[0].id); };
+  $("#btnDelete").onclick = () => { $("#dlgMore").close(); deleteRooms([cur.id]); };
   $("#metaDate").onchange = (e) => { cur.date = e.target.value; save(); };
   $("#metaBy").onchange = (e) => { cur.measured_by = e.target.value; save(); };
   document.addEventListener("keydown", (e) => {
