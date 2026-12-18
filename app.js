@@ -136,7 +136,13 @@ function renderAll() {
 }
 function renderSheetSelect() {
   const sel = $("#sheetSelect");
-  sel.innerHTML = sheets.map((s) => `<option value="${s.id}"${cur && s.id === cur.id ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+  const floors = [];
+  for (const s of sheets) { const f = s.floor || "Rooms"; if (!floors.includes(f)) floors.push(f); }
+  const opt = (s) => { let n = 0, d = 0; for (const it of s.items) for (const [k] of fieldsOf(it)) { n++; if (it.vals && it.vals[k]) d++; }
+    return `<option value="${s.id}"${cur && s.id === cur.id ? " selected" : ""}>${esc(s.name)}${n ? ` (${d}/${n})` : ""}</option>`; };
+  sel.innerHTML = floors.length > 1 || (sheets[0] && sheets[0].floor)
+    ? floors.map((f) => `<optgroup label="${esc(f)}">${sheets.filter((s) => (s.floor || "Rooms") === f).map(opt).join("")}</optgroup>`).join("")
+    : sheets.map(opt).join("");
 }
 function planSVG(forPrint, filled) {
   const o = outline();
@@ -167,6 +173,8 @@ function planSVG(forPrint, filled) {
     } else { // horizontal wall: code next to the wall, value further out
       cx = sx = mx; cy = my + ny * fs * 1.0; sy = my + ny * fs * 2.05;
     }
+    const tiny = s.L < span * 0.045;
+    if (tiny) { g += `<text x="${(s.x0 + s.x1) / 2 + nx * fs * 0.5}" y="${(s.y0 + s.y1) / 2 + ny * fs * 0.5}" font-size="${fs * 0.6}" font-weight="700" text-anchor="middle" dominant-baseline="middle" fill="${codeCol}" data-id="${s.w.id}" class="wl">${esc(s.w.code)}</text>`; continue; }
     g += `<text x="${cx}" y="${cy}" font-size="${fs * 1.15}" font-weight="800" text-anchor="${anchor}" dominant-baseline="middle" fill="${codeCol}" data-id="${s.w.id}" class="wl">${esc(s.w.code)}</text>`;
     if (sub) g += `<text x="${sx}" y="${sy}" font-size="${fs * 0.78}" text-anchor="${anchor}" dominant-baseline="middle" fill="${subCol}">${esc(sub)}</text>`;
   }
@@ -402,6 +410,7 @@ let edDraft = null;
 function openEditor() {
   edDraft = JSON.parse(JSON.stringify(cur));
   $("#edName").value = edDraft.name;
+  $("#edFloor").value = edDraft.floor || "";
   drawEditor();
   $("#dlgEdit").showModal();
 }
@@ -470,6 +479,7 @@ function bindEditor() {
     const codes = edDraft.items.map((i) => i.code); const dup = codes.find((c, i) => codes.indexOf(c) !== i);
     if (dup) { toast(`Code ${dup} is used twice`); return; }
     edDraft.name = $("#edName").value.trim() || edDraft.name;
+    edDraft.floor = $("#edFloor").value.trim();
     const i = sheets.findIndex((s) => s.id === cur.id); sheets[i] = edDraft; cur = edDraft;
     if (active && !cur.items.find((x) => x.id === active.id)) active = null;
     save(); $("#dlgEdit").close(); renderAll();
@@ -519,21 +529,36 @@ function importFile(file) {
   rd.onload = () => {
     try {
       const d = JSON.parse(rd.result);
-      if (d.format !== "glm-worksheet/1" || !Array.isArray(d.items)) throw new Error("Not a worksheet file");
-      delete d.summary; delete d.exported;
-      if (sheets.some((s) => s.id === d.id)) {
-        if (!confirm(`"${d.name}" is already here. Replace it with the file? (Cancel keeps both.)`)) { d.id = uid(); d.name += " (imported)"; }
-        else sheets = sheets.filter((s) => s.id !== d.id);
+      let list;
+      if (d.format === "glm-house/1" && Array.isArray(d.sheets)) list = d.sheets;
+      else if (d.format === "glm-worksheet/1" && Array.isArray(d.items)) list = [d];
+      else throw new Error("Not a worksheet or house file");
+      const clash = list.filter((x) => sheets.some((s) => s.id === x.id));
+      let replace = true;
+      if (clash.length) replace = confirm(`${clash.length === 1 ? `"${clash[0].name}" is` : clash.length + " of these rooms are"} already here. Replace with the file's version? (Cancel keeps both.)`);
+      for (const x of list) {
+        delete x.summary; delete x.exported;
+        if (sheets.some((s) => s.id === x.id)) { if (replace) sheets = sheets.filter((s) => s.id !== x.id); else { x.id = uid(); x.name += " (imported)"; } }
+        x.items.forEach((i) => { i.vals = i.vals || {}; i.id = i.id || uid(); });
+        // drop the starter example once real rooms arrive
+        sheets = sheets.filter((s) => !(s.name === "Example room" && s.items.every((i) => !Object.keys(i.vals || {}).length)));
+        sheets.push(x);
       }
-      d.items.forEach((i) => { i.vals = i.vals || {}; i.id = i.id || uid(); });
-      sheets.push(d); selectSheet(d.id); toast("Imported " + d.name);
+      selectSheet(list[0].id); toast(list.length === 1 ? "Imported " + list[0].name : `Imported ${list.length} rooms`);
     } catch (e) { alert("Couldn't import: " + e.message); }
   };
   rd.readAsText(file);
 }
-function printSheet(filled) {
-  const s = cur;
-  let h = `<div class="pr-head"><h1>${esc(s.name)}: measurement worksheet</h1><div class="pr-meta">Date: ${filled && s.date ? `<b>${esc(s.date)}</b>` : "____________"} &nbsp; Measured by: ${filled && s.measured_by ? `<b>${esc(s.measured_by)}</b>` : "____________"}</div></div>`;
+function printSheet(filled, all) {
+  const list = all ? sheets : [cur];
+  const saved = cur, savedActive = active; active = null;
+  $("#printArea").innerHTML = list.map((s, i) => { cur = s; return `<div class="pr-page"${i ? ' style="page-break-before:always"' : ""}>${sheetPrintHTML(s, filled)}</div>`; }).join("");
+  cur = saved; active = savedActive;
+  $("#dlgPrint").close();
+  setTimeout(() => window.print(), 50);
+}
+function sheetPrintHTML(s, filled) {
+  let h = `<div class="pr-head"><h1>${esc(s.name)}: measurement worksheet${s.floor ? `<span style="font-weight:400;font-size:12px"> · ${esc(s.floor)}</span>` : ""}</h1><div class="pr-meta">Date: ${filled && s.date ? `<b>${esc(s.date)}</b>` : "____________"} &nbsp; Measured by: ${filled && s.measured_by ? `<b>${esc(s.measured_by)}</b>` : "____________"}</div></div>`;
   h += `<div class="pr-plan">${planSVG(true, filled)}</div>`;
   h += `<div class="pr-note">Gray numbers are estimates. Door and window offsets run from the dotted corner of their wall to the near edge of the opening.</div>`;
   for (const kind of Object.keys(KINDS)) {
@@ -556,9 +581,7 @@ function printSheet(filled) {
     }
     h += `</tbody></table>`;
   }
-  $("#printArea").innerHTML = h;
-  $("#dlgPrint").close();
-  setTimeout(() => window.print(), 50);
+  return h;
 }
 
 // ---------- sheets ----------
@@ -566,7 +589,7 @@ function selectSheet(id) { cur = sheets.find((s) => s.id === id) || sheets[0] ||
 function bind() {
   $("#sheetSelect").onchange = (e) => selectSheet(e.target.value);
   $("#btnConnect").onclick = connect;
-  $("#btnNew").onclick = () => { const name = prompt("Room name?", "New room"); if (!name) return; const s = newSheet(name); sheets.push(s); selectSheet(s.id); openEditor(); };
+  $("#btnNew").onclick = () => { const name = prompt("Room name?", "New room"); if (!name) return; const s = newSheet(name); if (cur && cur.floor) s.floor = cur.floor; sheets.push(s); selectSheet(s.id); openEditor(); };
   $("#btnEdit").onclick = openEditor;
   $("#btnImport").onclick = () => $("#fileIn").click();
   $("#fileIn").onchange = (e) => { if (e.target.files[0]) importFile(e.target.files[0]); e.target.value = ""; };
@@ -574,6 +597,9 @@ function bind() {
   $("#btnPrint").onclick = () => $("#dlgPrint").showModal();
   $("#printBlank").onclick = () => printSheet(false);
   $("#printFilled").onclick = () => printSheet(true);
+  $("#printAllBlank").onclick = () => printSheet(false, true);
+  $("#printAllFilled").onclick = () => printSheet(true, true);
+  $("#btnExportAll").onclick = () => download(`whole-house-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ format: "glm-house/1", name: "Whole house", exported: new Date().toISOString(), sheets }, null, 2));
   $("#btnMore").onclick = () => { $("#optDenom").value = String(opts.denom); $("#optBeep").checked = opts.beep; $("#optAdvance").checked = opts.advance; $("#dlgMore").showModal(); };
   $("#optDenom").onchange = (e) => { opts.denom = +e.target.value; save(); renderAll(); };
   $("#optBeep").onchange = (e) => { opts.beep = e.target.checked; save(); };

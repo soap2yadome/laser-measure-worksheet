@@ -52,6 +52,7 @@
   <form method="dialog" class="dlg">
     <h2>Edit room</h2>
     <label class="row">Name <input id="edName" type="text"></label>
+    <label class="row">Floor <input id="edFloor" type="text" placeholder="e.g. Lower level" list="floorList"><datalist id="floorList"><option>Lower level</option><option>First floor</option><option>Second floor</option></datalist></label>
     <p class="hint">Walls go clockwise around the room, starting anywhere. Pick the direction you walk along each wall on the plan (top of page = north). Estimates can be rough: they only shape the drawing and flag big differences.</p>
     <div class="quick">Quick rectangle: <input id="qW" placeholder="width e.g. 12'6&quot;" size="10"> × <input id="qD" placeholder="depth" size="10"> <button type="button" id="btnRect">Make 4 walls</button></div>
     <h3>Walls</h3>
@@ -77,7 +78,8 @@
     <div class="morebtns">
       <button type="button" id="btnDup">Duplicate this worksheet</button>
       <button type="button" id="btnRename">Rename</button>
-      <button type="button" id="btnCsv">Export CSV</button>
+      <button type="button" id="btnCsv">Export CSV (this room)</button>
+      <button type="button" id="btnExportAll">Export whole house (all rooms)</button>
       <button type="button" id="btnClearVals">Clear all measurements</button>
       <button type="button" id="btnDelete" class="danger">Delete worksheet</button>
     </div>
@@ -87,9 +89,12 @@
 
 <dialog id="dlgPrint">
   <form method="dialog" class="dlg small">
-    <h2>Print worksheet</h2>
+    <h2>Print</h2><h3>This room</h3>
     <button type="button" id="printBlank" class="big">Blank worksheet (estimates in gray)</button>
     <button type="button" id="printFilled" class="big">Filled-in worksheet</button>
+    <h3>Every room</h3>
+    <button type="button" id="printAllBlank" class="big">All rooms, blank (one room per page)</button>
+    <button type="button" id="printAllFilled" class="big">All rooms, filled in</button>
     <div class="dlgbtns"><button value="cancel">Close</button></div>
   </form>
 </dialog>

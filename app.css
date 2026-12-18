@@ -28,7 +28,7 @@ main { display:grid; gap:12px; padding:0 14px 14px; grid-template-columns: minma
 .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px; }
 .active { grid-area:active; position:sticky; top:58px; z-index:4; box-shadow:0 2px 8px rgba(0,0,0,.06); }
 @media (max-width: 860px) { .active { top:0; } }
-.plan { grid-area:plan; }
+.plan { grid-area:plan; align-self:start; }
 .items { grid-area:items; }
 
 .active .what { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }

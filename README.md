@@ -5,6 +5,7 @@ A small web app for measuring rooms with a **Bosch GLM 50 C** laser measure over
 1. Build a room worksheet: walls (clockwise, with a direction and a rough estimate), doors/windows, and any other measurements (ceiling heights, diagonals, rough-ins).
 2. Tap **Connect GLM**, pick the meter, then press the measure button on the GLM. Each reading lands in the highlighted blank and the app jumps to the next one.
 3. Export the worksheet as JSON or CSV, or print it blank or filled in.
+4. A whole house can live in the app: import a `glm-house/1` file (many rooms grouped by floor), export every room at once, and print every room, one per page.
 
 Works in **Chrome or Edge on Windows** and **Chrome on Android** (Web Bluetooth). iPhone browsers can't use Web Bluetooth; you can still type values in.
 Data is kept in your browser (localStorage) and in files you export. Nothing is uploaded.
@@ -13,4 +14,4 @@ Data is kept in your browser (localStorage) and in files you export. Nothing is 
 GLM 50 C, community-documented protocol: service `02a6c0d0-0451-4000-b000-fb3210111989`, characteristic `02a6c0d1-0451-4000-b000-fb3210111989`. The app subscribes to indications and writes `C0 55 02 01 00 1A` to turn on sync mode. Measurement packets start `C0 55 10`; bytes 7-10 are a little-endian float in meters. Raw packets show under "Bluetooth log" at the bottom of the page.
 
 ## Worksheet file format
-`glm-worksheet/1` JSON: `{name, date, measured_by, items:[{kind: wall|door|window|extra, code, label, dir, est, wall, estOff, estW, from, vals:{field:{in, src, t}}}]}` (inches). Exports also carry a `summary` block keyed by code.
+`glm-worksheet/1` JSON: `{name, date, measured_by, items:[{kind: wall|door|window|extra, code, label, dir, est, wall, estOff, estW, from, vals:{field:{in, src, t}}}]}` (inches). Exports also carry a `summary` block keyed by code. A house file is `{format: "glm-house/1", sheets: [worksheet, ...]}`; each worksheet may carry a `floor`.
