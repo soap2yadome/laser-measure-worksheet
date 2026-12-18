@@ -695,18 +695,22 @@ function importText(text, name) {
     if (d.format === "glm-house/1" && Array.isArray(d.sheets)) list = d.sheets;
     else if (d.format === "glm-worksheet/1" && Array.isArray(d.items)) list = [d];
     else throw new Error("Not a worksheet or house file");
-    const clash = list.filter((x) => sheets.some((s) => s.id === x.id));
-    for (const x of clash) { const s = sheets.find((q) => q.id === x.id); if (!s.pos && Array.isArray(x.pos)) s.pos = x.pos; }
-    let replace = true;
-    if (clash.length) replace = confirm(`${clash.length === 1 ? `"${clash[0].name}" is` : clash.length + " of these rooms are"} already here. Replace with the file's version? (Cancel keeps both.)`);
+    // a room that's already here is merged, never duplicated: readings from both are kept (newest wins per reading)
+    let merged = 0;
+    sheets = sheets.filter((s) => !(s.name === "Example room" && s.items.every((i) => !Object.keys(i.vals || {}).length)));
     for (const x of list) {
       delete x.summary; delete x.exported;
-      if (sheets.some((s) => s.id === x.id)) { if (replace) sheets = sheets.filter((s) => s.id !== x.id); else { x.id = uid(); x.name += " (imported)"; } }
       x.items.forEach((i) => { i.vals = i.vals || {}; i.id = i.id || uid(); });
-      sheets = sheets.filter((s) => !(s.name === "Example room" && s.items.every((i) => !Object.keys(i.vals || {}).length)));
-      sheets.push(x);
+      const at = sheets.findIndex((s) => s.id === x.id);
+      if (at < 0) { sheets.push(x); continue; }
+      const s = sheets[at], m = mergeSheet(s, x, 0);
+      if (!m.pos && Array.isArray(x.pos)) m.pos = x.pos;
+      if (!m.pos && Array.isArray(s.pos)) m.pos = s.pos;
+      sheets[at] = m; merged++;
     }
-    selectSheet(list[0].id); toast(list.length === 1 ? "Imported " + list[0].name : `Imported ${list.length} rooms`);
+    if (typeof mergeImportedCopies === "function") mergeImportedCopies(true);
+    selectSheet(list[0].id);
+    toast(merged ? `Imported ${list.length} room${list.length > 1 ? "s" : ""} (${merged} already here: readings merged)` : list.length === 1 ? "Imported " + list[0].name : `Imported ${list.length} rooms`);
   } catch (e) { alert("Couldn't import: " + e.message); }
 }
 function printSheet(filled, all) {

@@ -77,6 +77,28 @@ function mergeHouse(local, remote, rTombs, since) {
   return { sheets: out, tombs: keep };
 }
 
+/** Fold rooms that an older import duplicated ("Bath 2 (imported)") back into the original, keeping every reading. */
+function mergeImportedCopies(quiet) {
+  let n = 0;
+  for (const c of sheets.slice()) {
+    const m = c.name.match(/^(.*?)(?:\s*\(imported\))+$/); if (!m) continue;
+    const base = m[1].trim();
+    const orig = sheets.find((s) => s !== c && s.name === base && (s.floor || "") === (c.floor || ""));
+    if (!orig) { c.name = base; n++; continue; }
+    for (const it of orig.items) {
+      const o = c.items.find((i) => i.id === it.id) || c.items.find((i) => i.kind === it.kind && i.code === it.code);
+      if (!o) continue;
+      it.vals = it.vals || {};
+      for (const [k, v] of Object.entries(o.vals || {})) { const cv = it.vals[k]; if (!cv || valT(v) > valT(cv)) it.vals[k] = v; }
+    }
+    if (!orig.pos && c.pos) orig.pos = c.pos;
+    sheets = sheets.filter((s) => s !== c); n++;
+    if (cur === c) cur = orig;
+  }
+  if (n) { save(); if (!quiet) { renderAll(); toast(`Merged ${n} duplicate room${n > 1 ? "s" : ""} back into the originals`); } }
+  return n;
+}
+
 // ---------- Dropbox API ----------
 async function pkce() {
   const v = Array.from(crypto.getRandomValues(new Uint8Array(48)), (b) => ("0" + b.toString(16)).slice(-2)).join("");
@@ -175,6 +197,7 @@ async function dbxSync(manual) {
       if (typeof NAV !== "undefined" && !$("#nav").classList.contains("hidden")) navRender();
       if (typeof WH !== "undefined" && WH.open) whRender();
       DBX.st.lastSync = Date.now(); DBX.st.lastRev = newRev || ""; dbxSave();
+      if (mergeImportedCopies()) setTimeout(() => dbxSync(false), 500); // tell Dropbox the copies are gone
       DBX.err = ""; dbxBadge("ok");
       if (manual) toast(changedRemote ? "Synced with Dropbox" : "Already up to date");
       return;
@@ -222,6 +245,7 @@ function dbxInit() {
   dbxBadge(dbxLinked() ? "ok" : undefined);
   window.addEventListener("online", () => dbxLinked() && dbxSync(false));
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && dbxLinked()) dbxSync(false); });
+  mergeImportedCopies();
   dbxFinishLink().then((did) => { if (!did && dbxLinked()) dbxSync(false); });
 }
 dbxInit();
