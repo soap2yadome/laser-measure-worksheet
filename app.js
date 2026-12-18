@@ -9,6 +9,16 @@
 const GLM_SERVICE = "02a6c0d0-0451-4000-b000-fb3210111989";
 const GLM_CHAR    = "02a6c0d1-0451-4000-b000-fb3210111989";
 const GLM_SYNC_ON = new Uint8Array([0xC0, 0x55, 0x02, 0x01, 0x00, 0x1A]);
+// Older Bosch "MT protocol" over BLE (GLM 100 C, earlier GLM 50 C): separate TX/RX characteristics,
+// fragmented frames with per-fragment acks. Layout per github.com/piannucci/pymtprotocol.
+const MT_SERVICE = "00005301-0000-0041-5253-534f46540000";
+const MT_TX = "00004301-0000-0041-5253-534f46540000";
+const MT_RX = "00004302-0000-0041-5253-534f46540000";
+function crc8(bytes) {
+  let v = 0xaa;
+  for (const b of bytes) for (let i = 0; i < 8; i++) { const x = (v >> 7) ^ ((b >> (7 - i)) & 1); v = (v << 1) & 0xff; if (x) v ^= 0xa6; }
+  return v;
+}
 
 // ---------- field definitions ----------
 const KINDS = {
@@ -326,8 +336,8 @@ async function connect(anyDevice) {
   try {
     setConn("busy", "Choose your GLM…");
     const device = await navigator.bluetooth.requestDevice(anyDevice === true
-      ? { acceptAllDevices: true, optionalServices: [GLM_SERVICE] }
-      : { filters: [{ services: [GLM_SERVICE] }, { namePrefix: "GLM" }, { namePrefix: "Bosch" }], optionalServices: [GLM_SERVICE] });
+      ? { acceptAllDevices: true, optionalServices: [GLM_SERVICE, MT_SERVICE] }
+      : { filters: [{ services: [GLM_SERVICE] }, { services: [MT_SERVICE] }, { namePrefix: "GLM" }, { namePrefix: "Bosch" }], optionalServices: [GLM_SERVICE, MT_SERVICE] });
     log(`Picked "${device.name || "(no name)"}"`);
     if (ble.device !== device) device.addEventListener("gattserverdisconnected", onDisconnected);
     ble.device = device; ble.wantConnected = true;
@@ -351,27 +361,42 @@ async function openGatt() {
         const server = await withTimeout(ble.device.gatt.connect(), 12000, "The GLM didn't answer in time");
         log("GATT connected (try " + attempt + ")");
         await sleep(500);
-        let svc;
-        try { svc = await server.getPrimaryService(GLM_SERVICE); }
-        catch (e) {
-          try { const all = await server.getPrimaryServices(); log("Services the GLM offered: " + (all.map((x) => x.uuid).join(", ") || "none")); } catch (e2) {}
-          throw e;
+        let svc = null, kind = null;
+        try { svc = await server.getPrimaryService(GLM_SERVICE); kind = "new"; } catch (e) {}
+        if (!svc) { try { svc = await server.getPrimaryService(MT_SERVICE); kind = "mt"; } catch (e) {} }
+        if (!svc) {
+          let names = "none";
+          try { names = (await server.getPrimaryServices()).map((x) => x.uuid).join(", ") || "none"; } catch (e2) {}
+          log("Bosch services found: " + names);
+          throw Object.assign(new Error("This GLM doesn't offer either Bosch measurement service"), { name: "NotSupportedError" });
         }
-        const ch = await svc.getCharacteristic(GLM_CHAR);
-        const pr = ch.properties || {};
-        log("Characteristic: " + ["read", "write", "writeWithoutResponse", "notify", "indicate"].filter((k) => pr[k]).join(", "));
-        if (ble.char && ble.char !== ch) ble.char.removeEventListener("characteristicvaluechanged", onPacket);
-        ch.removeEventListener("characteristicvaluechanged", onPacket);
-        ch.addEventListener("characteristicvaluechanged", onPacket);
-        ble.char = ch;
-        await ch.startNotifications();
-        log("Listening for measurements");
-        try {
-          if (pr.writeWithoutResponse && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(GLM_SYNC_ON);
-          else if (ch.writeValueWithResponse) await ch.writeValueWithResponse(GLM_SYNC_ON);
-          else await ch.writeValue(GLM_SYNC_ON);
-          log("Sync mode on");
-        } catch (e) { log("Sync command failed (" + e.message + "); readings may still arrive"); }
+        log("Protocol: " + (kind === "new" ? "single characteristic (C0 55)" : "MT protocol (TX/RX)"));
+        ble.kind = kind;
+        if (kind === "new") {
+          const ch = await svc.getCharacteristic(GLM_CHAR);
+          const pr = ch.properties || {};
+          log("Characteristic: " + ["read", "write", "writeWithoutResponse", "notify", "indicate"].filter((k) => pr[k]).join(", "));
+          ch.removeEventListener("characteristicvaluechanged", onPacket);
+          ch.addEventListener("characteristicvaluechanged", onPacket);
+          ble.char = ch;
+          await ch.startNotifications();
+          log("Listening for measurements");
+          try {
+            if (pr.writeWithoutResponse && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(GLM_SYNC_ON);
+            else if (ch.writeValueWithResponse) await ch.writeValueWithResponse(GLM_SYNC_ON);
+            else await ch.writeValue(GLM_SYNC_ON);
+            log("Sync mode on");
+          } catch (e) { log("Sync command failed (" + e.message + "); readings may still arrive"); }
+        } else {
+          const tx = await svc.getCharacteristic(MT_TX), rx = await svc.getCharacteristic(MT_RX);
+          ble.tx = tx; ble.rx = rx; ble.mt = { buf: [], last: -1, seq: 0, q: Promise.resolve() };
+          rx.removeEventListener("characteristicvaluechanged", onMtPacket);
+          rx.addEventListener("characteristicvaluechanged", onMtPacket);
+          await rx.startNotifications();
+          log("Listening for measurements");
+          try { await mtRequest(0x50, [0x40, 0x00]); log("Auto-sync on"); }
+          catch (e) { log("Auto-sync command failed (" + e.message + "); readings may still arrive"); }
+        }
         ble.connected = true;
         setConn("on", "Connected: " + (ble.device.name || "GLM"));
         keepAwake(true);
@@ -392,6 +417,7 @@ function showBleHelp(err) {
   const box = $("#bleHelp");
   const why = !err ? "No GLM was picked." :
     err.name === "NotFoundError" ? "No matching GLM showed up in the list." :
+    err.name === "NotSupportedError" ? "The GLM connected, but it doesn't offer either Bosch measurement service the app knows. Copy the Bluetooth log and send it to Claude." :
     err.name === "SecurityError" ? "The browser blocked Bluetooth here. Open the app from its https link in Chrome or Edge." :
     `The GLM was found but the connection didn't hold (${esc(err.message)}).`;
   box.innerHTML = `<b>${why}</b>
@@ -422,6 +448,46 @@ async function onDisconnected() {
     setConn("off", "Disconnected (GLM asleep?). Tap Connect again.");
   } else setConn("off", "Not connected");
   renderActive();
+}
+function mtWrite(bytes) {
+  const tx = ble.tx; const data = new Uint8Array(bytes);
+  ble.mt.q = ble.mt.q.then(() => (tx.writeValueWithResponse ? tx.writeValueWithResponse(data) : tx.writeValue(data))).catch((e) => log("TX failed: " + e.message));
+  return ble.mt.q;
+}
+function mtRequest(cmd, payload) {
+  const frame = [0xC0, cmd, payload.length, ...payload]; frame.push(crc8(frame));
+  const count = Math.ceil(frame.length / 19), seq = ble.mt.seq; ble.mt.seq = (ble.mt.seq + 1) % 15;
+  let p;
+  for (let i = 0; i < count; i++) p = mtWrite([(seq << 4) | (count - 1 - i), ...frame.slice(19 * i, 19 * (i + 1))]);
+  log("tx " + frame.map((x) => x.toString(16).padStart(2, "0")).join(" "));
+  return p;
+}
+function onMtPacket(ev) {
+  const dv = ev.target.value; const b = Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+  log("rx " + b.map((x) => x.toString(16).padStart(2, "0")).join(" "));
+  if (!b.length || b[0] === 0xff) return; // ack for our own fragment
+  const seq = b[0];
+  mtWrite([0xff, seq, 0x00]); // ack every fragment
+  const mt = ble.mt;
+  if (seq !== mt.last - 1) mt.buf = [];
+  mt.last = seq; mt.buf.push(...b.slice(1));
+  if ((seq & 0x0f) !== 0) return;
+  const f = mt.buf; mt.buf = [];
+  if (crc8(f) !== 0) { log("Frame CRC error, ignored"); return; }
+  const type = (f[0] & 0xc0) >> 6;
+  if (type !== 3) return; // responses to our own requests
+  const cmd = f[1], len = f[2], p = f.slice(3, 3 + len);
+  if (cmd !== 0x50 || p.length < 20) { log("Device message 0x" + cmd.toString(16)); return; }
+  const v = new DataView(new Uint8Array(p).buffer);
+  const mtype = p[0] & 0x1f, unit = (p[1] >> 6) & 1;
+  const d0 = v.getFloat32(4, true), result = v.getFloat32(16, true);
+  log(`Measurement type ${mtype}, unit ${unit ? "imperial" : "metric"}, result ${result}, d0 ${d0}`);
+  const now = Date.now(), key = p.slice(0, 20).join(",");
+  if (key === ble.lastPkt && now - ble.lastPktT < 1500) return;
+  ble.lastPkt = key; ble.lastPktT = now;
+  if (mtype !== 1) { toast("Switch the GLM to single-distance mode"); return; }
+  if (!isFinite(result) || result <= 0 || result > 250) { log("ignored value " + result); return; }
+  onReading(result / 0.0254);
 }
 function onPacket(ev) {
   const dv = ev.target.value; const b = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
