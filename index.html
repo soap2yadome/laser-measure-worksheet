@@ -8,11 +8,12 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="mm.css">
 </head>
 <body>
 <div id="app">
   <header class="top">
-    <div class="brand">Laser Measure Worksheet <small style="font-weight:400;color:#6b7280">v3</small></div>
+    <div class="brand">Laser Measure Worksheet <small style="font-weight:400;color:#6b7280">v4</small></div>
     <select id="sheetSelect" aria-label="Worksheet"></select>
     <div class="menu">
       <button id="btnNew">New</button>
@@ -26,6 +27,7 @@
 
   <section class="conn">
     <button id="btnConnect" class="primary">Connect GLM</button>
+    <button id="btnMeasure">⤢ Measuring mode</button>
     <span id="connDot" class="dot off"></span>
     <span id="connStatus">Not connected</span>
     <span class="spacer"></span>
@@ -104,5 +106,6 @@
 <div id="printArea"></div>
 <div id="toast"></div>
 <script src="app.js"></script>
+<script src="mm.js"></script>
 </body>
 </html>

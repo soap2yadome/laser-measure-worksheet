@@ -3,7 +3,7 @@
 A small web app for measuring rooms with a **Bosch GLM 50 C** laser measure over Bluetooth.
 
 1. Build a room worksheet: walls (clockwise, with a direction and a rough estimate), doors/windows, and any other measurements (ceiling heights, diagonals, rough-ins).
-2. Tap **Connect GLM**, pick the meter, then press the measure button on the GLM. Each reading lands in the highlighted blank and the app jumps to the next one.
+2. Tap **Connect GLM**, pick the meter, and the full-screen **measuring mode** opens: the plan shows the wall or opening to shoot, with the GLM position and laser target drawn on it. Press measure on the GLM, then **Accept** or **Re-measure**. Taking the next reading accepts the one on screen and fills the next blank.
 3. Export the worksheet as JSON or CSV, or print it blank or filled in.
 4. A whole house can live in the app: import a `glm-house/1` file (many rooms grouped by floor), export every room at once, and print every room, one per page.
 

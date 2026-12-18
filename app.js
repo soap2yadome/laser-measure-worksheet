@@ -262,12 +262,13 @@ function renderActive(flash) {
       ${diff}
     </div>
     <div class="valrow"><input class="manual" id="manual" placeholder="Type e.g. 11' 2 1/2&quot; or 134.5 or 3.41m" inputmode="text" autocomplete="off"><button id="btnSet">Set</button></div>
-    <div class="nav"><button id="btnPrev">◀ Prev</button><button id="btnNext">Next ▶</button><button id="btnUndo"${undoStack.length ? "" : " disabled"}>Undo</button><button id="btnClear">Clear</button></div>`;
+    <div class="nav"><button id="btnMM" class="primary">⤢ Measuring mode</button><button id="btnPrev">◀ Prev</button><button id="btnNext">Next ▶</button><button id="btnUndo"${undoStack.length ? "" : " disabled"}>Undo</button><button id="btnClear">Clear</button></div>`;
   const inp = $("#manual");
   const setManual = () => { const x = parseLen(inp.value); if (x == null) { toast("Couldn't read that length"); return; } putValue(x, "manual"); };
   $("#btnSet").onclick = setManual;
   inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") setManual(); });
   $("#btnPrev").onclick = () => step(-1);
+  $("#btnMM").onclick = () => mmOpen();
   $("#btnNext").onclick = () => step(1);
   $("#btnUndo").onclick = undo;
   $("#btnClear").onclick = () => { pushUndo(it, active.k); delete it.vals[active.k]; save(); renderAll(); };
@@ -314,6 +315,7 @@ function setConn(state, text) {
   const dot = $("#connDot"); dot.className = "dot " + (state === "on" ? "on" : state === "busy" ? "busy" : "off");
   $("#connStatus").textContent = text;
   $("#btnConnect").textContent = state === "on" ? "Disconnect" : "Connect GLM";
+  if (typeof MM !== "undefined" && MM.open) mmRender();
 }
 function bleSupported() { return !!(navigator.bluetooth && navigator.bluetooth.requestDevice); }
 async function connect() {
@@ -348,6 +350,7 @@ async function openGatt() {
   log("Connected, sync mode on");
   keepAwake(true);
   renderActive();
+  if (typeof mmOpen === "function") { if (MM.open) mmRender(); else mmOpen(); }
 }
 async function onDisconnected() {
   ble.connected = false; ble.char = null; keepAwake(false);
@@ -380,6 +383,7 @@ function onReading(inches) {
   $("#lastReading").textContent = "Last reading " + ftin(inches) + "  (" + (inches * 0.0254).toFixed(3) + " m)";
   if (opts.beep) beep();
   if (navigator.vibrate) navigator.vibrate(60);
+  if (typeof mmReading === "function") return mmReading(inches);
   putValue(inches, "ble");
 }
 let audioCtx = null;
@@ -592,6 +596,7 @@ function selectSheet(id) { cur = sheets.find((s) => s.id === id) || sheets[0] ||
 function bind() {
   $("#sheetSelect").onchange = (e) => selectSheet(e.target.value);
   $("#btnConnect").onclick = connect;
+  $("#btnMeasure").onclick = () => mmOpen();
   $("#btnNew").onclick = () => { const name = prompt("Room name?", "New room"); if (!name) return; const s = newSheet(name); if (cur && cur.floor) s.floor = cur.floor; sheets.push(s); selectSheet(s.id); openEditor(); };
   $("#btnEdit").onclick = openEditor;
   $("#btnImport").onclick = () => $("#fileIn").click();
