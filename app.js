@@ -388,14 +388,26 @@ async function openGatt() {
             log("Sync mode on");
           } catch (e) { log("Sync command failed (" + e.message + "); readings may still arrive"); }
         } else {
-          const tx = await svc.getCharacteristic(MT_TX), rx = await svc.getCharacteristic(MT_RX);
-          ble.tx = tx; ble.rx = rx; ble.mt = { buf: [], last: -1, seq: 0, q: Promise.resolve() };
-          rx.removeEventListener("characteristicvaluechanged", onMtPacket);
-          rx.addEventListener("characteristicvaluechanged", onMtPacket);
-          await rx.startNotifications();
-          log("Listening for measurements");
-          try { await mtRequest(0x50, [0x40, 0x00]); log("Auto-sync on"); }
-          catch (e) { log("Auto-sync command failed (" + e.message + "); readings may still arrive"); }
+          const chars = await svc.getCharacteristics();
+          const props = (c) => ["read", "write", "writeWithoutResponse", "notify", "indicate"].filter((k) => c.properties && c.properties[k]).join("+");
+          log("Characteristics: " + chars.map((c) => c.uuid.slice(4, 8) + " (" + props(c) + ")").join(", "));
+          const canNotify = (c) => c.properties && (c.properties.notify || c.properties.indicate);
+          const canWrite = (c) => c.properties && (c.properties.write || c.properties.writeWithoutResponse);
+          const rxs = chars.filter(canNotify);
+          const tx = chars.find((c) => c.uuid === MT_TX && canWrite(c)) || chars.find(canWrite) || rxs[0];
+          if (!rxs.length || !tx) throw Object.assign(new Error("No usable data channel on the GLM"), { name: "NotSupportedError" });
+          ble.tx = tx; ble.mt = { buf: [], last: -1, seq: 0, q: Promise.resolve(), got: 0 };
+          for (const c of rxs) {
+            c.removeEventListener("characteristicvaluechanged", onMtPacket);
+            c.addEventListener("characteristicvaluechanged", onMtPacket);
+            await c.startNotifications();
+          }
+          log("Listening on " + rxs.map((c) => c.uuid.slice(4, 8)).join(", ") + "; writing to " + tx.uuid.slice(4, 8));
+          try { await mtRequest(0x50, [0x40, 0x00]); log("Auto-sync request sent (MT)"); }
+          catch (e) { log("Auto-sync command failed (" + e.message + ")"); }
+          setTimeout(() => {
+            if (ble.connected && ble.mt && !ble.mt.got) { log("No reply yet; also sending the newer sync command"); mtWrite(Array.from(GLM_SYNC_ON)); }
+          }, 1500);
         }
         ble.connected = true;
         setConn("on", "Connected: " + (ble.device.name || "GLM"));
@@ -451,7 +463,10 @@ async function onDisconnected() {
 }
 function mtWrite(bytes) {
   const tx = ble.tx; const data = new Uint8Array(bytes);
-  ble.mt.q = ble.mt.q.then(() => (tx.writeValueWithResponse ? tx.writeValueWithResponse(data) : tx.writeValue(data))).catch((e) => log("TX failed: " + e.message));
+  const pr = tx.properties || {};
+  const w = () => pr.write === false && pr.writeWithoutResponse && tx.writeValueWithoutResponse ? tx.writeValueWithoutResponse(data)
+    : tx.writeValueWithResponse ? tx.writeValueWithResponse(data) : tx.writeValue(data);
+  ble.mt.q = ble.mt.q.then(w).catch((e) => log("TX failed: " + e.message));
   return ble.mt.q;
 }
 function mtRequest(cmd, payload) {
@@ -465,7 +480,12 @@ function mtRequest(cmd, payload) {
 function onMtPacket(ev) {
   const dv = ev.target.value; const b = Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
   log("rx " + b.map((x) => x.toString(16).padStart(2, "0")).join(" "));
+  if (ble.mt) ble.mt.got++;
   if (!b.length || b[0] === 0xff) return; // ack for our own fragment
+  // newer single-packet format
+  if (b.length >= 11 && b[0] === 0xC0 && b[1] === 0x55 && b[2] === 0x10) { onPacket(ev); return; }
+  // an unfragmented MT frame
+  if ((b[0] & 0xC0) === 0xC0 && b.length > 3 && b[2] + 4 === b.length && crc8(b) === 0) { mtFrame(b); return; }
   const seq = b[0];
   mtWrite([0xff, seq, 0x00]); // ack every fragment
   const mt = ble.mt;
@@ -474,6 +494,9 @@ function onMtPacket(ev) {
   if ((seq & 0x0f) !== 0) return;
   const f = mt.buf; mt.buf = [];
   if (crc8(f) !== 0) { log("Frame CRC error, ignored"); return; }
+  mtFrame(f);
+}
+function mtFrame(f) {
   const type = (f[0] & 0xc0) >> 6;
   if (type !== 3) return; // responses to our own requests
   const cmd = f[1], len = f[2], p = f.slice(3, 3 + len);
