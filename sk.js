@@ -118,8 +118,8 @@ function skBuild() {
       <button class="mm-x" id="skClose" aria-label="Close">✕</button>
       <div class="sk-title"><b>Sketch a room</b><span>Top of the screen is north</span></div>
       <div class="sk-seg" role="tablist">
-        <button data-mode="free" class="on">✎ Freehand</button>
-        <button data-mode="lines">⟋ Straight lines</button>
+        <button data-mode="free" class="on">✎ Free<span class="wide-only">hand</span></button>
+        <button data-mode="lines">⟋ <span class="wide-only">Straight </span>Lines</button>
       </div>
     </div>
     <div class="sk-stage" id="skStage">

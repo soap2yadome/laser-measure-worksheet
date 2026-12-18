@@ -7,14 +7,14 @@
 <meta name="theme-color" content="#1f4fbf">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="app.css?v=12">
-<link rel="stylesheet" href="mm.css?v=12">
-<link rel="stylesheet" href="sk.css?v=12">
+<link rel="stylesheet" href="app.css?v=13">
+<link rel="stylesheet" href="mm.css?v=13">
+<link rel="stylesheet" href="sk.css?v=13">
 </head>
 <body>
 <div id="app">
   <header class="top">
-    <div class="brand">Laser Measure Worksheet <small style="font-weight:400;color:#6b7280">v12</small></div>
+    <div class="brand">Laser Measure Worksheet <small style="font-weight:400;color:#6b7280">v13</small></div>
     <button id="btnRooms" class="navbtn">▦ Rooms</button>
     <button id="btnHome" class="navbtn">⌂ Whole home</button>
     <select id="sheetSelect" aria-label="Worksheet"></select>
@@ -22,9 +22,9 @@
       <button id="btnSketch">✎ Sketch</button>
       <button id="btnNew">New</button>
       <button id="btnEdit">Edit room</button>
-      <button id="btnImport">Import</button>
-      <button id="btnExport">Export</button>
-      <button id="btnPrint">Print</button>
+      <button id="btnImport" class="wide-only">Import</button>
+      <button id="btnExport" class="wide-only">Export</button>
+      <button id="btnPrint" class="wide-only">Print</button>
       <button id="btnMore" aria-label="More">⋯</button>
     </div>
   </header>
@@ -84,6 +84,7 @@
     <label class="row"><input type="checkbox" id="optBeep"> Beep when a reading arrives</label>
     <label class="row"><input type="checkbox" id="optAdvance"> Jump to the next blank after a reading</label>
     <div class="morebtns">
+      <div class="narrow-only morerow"><button type="button" id="mImport">Import</button><button type="button" id="mExport">Export</button><button type="button" id="mPrint">Print</button></div>
       <button type="button" id="btnDup">Duplicate this worksheet</button>
       <button type="button" id="btnRename">Rename</button>
       <button type="button" id="btnCsv">Export CSV (this room)</button>
@@ -111,10 +112,10 @@
 <input type="file" id="fileIn" hidden>
 <div id="printArea"></div>
 <div id="toast"></div>
-<script src="app.js?v=12"></script>
-<script src="mm.js?v=12"></script>
-<script src="sk.js?v=12"></script>
-<script src="wh.js?v=12"></script>
-<script src="sync.js?v=12"></script>
+<script src="app.js?v=13"></script>
+<script src="mm.js?v=13"></script>
+<script src="sk.js?v=13"></script>
+<script src="wh.js?v=13"></script>
+<script src="sync.js?v=13"></script>
 </body>
 </html>

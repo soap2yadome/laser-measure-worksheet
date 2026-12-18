@@ -5,6 +5,9 @@
 
 const WH = { open: false, floor: null, k: 1, cx: 0, cy: 0, arrange: false, ptrs: new Map(), gesture: null, fitted: {} };
 
+const WH_LABELS = new Map();
+// during a pan or pinch only the camera moves; the full redraw (labels sized for the zoom) follows when it settles
+function whCamera() { const v = whView(); $("#whSvg").setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`); clearTimeout(WH.settle); WH.settle = setTimeout(whRender, 180); }
 function whBuild() {
   const el = document.createElement("div");
   el.id = "wh"; el.className = "wh hidden";
@@ -80,8 +83,9 @@ function whBounds(rooms) {
 }
 function whFit() {
   const b = whBounds(whRooms()), r = $("#whStage").getBoundingClientRect();
-  const W = Math.max(r.width, 100), H = Math.max(r.height - 56, 100);
-  WH.k = Math.max(b.w / W, b.h / H) * 1.08; WH.cx = b.x + b.w / 2; WH.cy = b.y + b.h / 2 + 20 * WH.k;
+  // keep clear of the zoom buttons (right), the legend (top) and the Arrange button (bottom)
+  const W = Math.max(r.width - (r.width < 600 ? 24 : 132), 100), H = Math.max(r.height - 130, 100);
+  WH.k = Math.max(b.w / W, b.h / H) * 1.04; WH.cx = b.x + b.w / 2; WH.cy = b.y + b.h / 2 - 4 * WH.k;
 }
 function whView() { const r = $("#whStage").getBoundingClientRect(); const w = r.width * WH.k, h = r.height * WH.k; return { x: WH.cx - w / 2, y: WH.cy - h / 2, w, h, rect: r }; }
 function whWorld(cx, cy) { const v = whView(); return [v.x + (cx - v.rect.left) * WH.k, v.y + (cy - v.rect.top) * WH.k]; }
@@ -90,7 +94,7 @@ function whZoomAt(f, cx, cy) {
   const p = whWorld(cx, cy);
   WH.k = Math.min(Math.max(WH.k * f, 0.05), 40);
   const q = whWorld(cx, cy); WH.cx += p[0] - q[0]; WH.cy += p[1] - q[1];
-  whRender();
+  whCamera();
 }
 function inPoly(x, y, v) { let c = false; for (let i = 0, j = v.length - 1; i < v.length; j = i++) { const a = v[i], b = v[j]; if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) c = !c; } return c; }
 /** Where to put a room's label: the inside point with the most room around it (handles L-shaped rooms). */
@@ -155,7 +159,10 @@ function whRender() {
     });
     // label sized to fit the room
     const nm = shortName(r.s.name), p = progressOf(r.s);
-    const L = whLabelSpot(r.world);
+    const key = r.s.id + JSON.stringify(r.o.pts);
+    let rel = WH_LABELS.get(key);
+    if (!rel) { const q = whLabelSpot(r.world); rel = { dx: q.x - r.x, dy: q.y - r.y, hw: q.hw, hh: q.hh }; WH_LABELS.set(key, rel); }
+    const L = { x: r.x + rel.dx, y: r.y + rel.dy, hw: rel.hw, hh: rel.hh };
     const fs = Math.min((2 * L.hw) / Math.max(nm.length * 0.58, 3), L.hh * 0.45, px(18));
     if (fs > px(6.5)) {
       const cx = L.x, cy = L.y;
@@ -201,7 +208,7 @@ function whMove(e) {
     WH.k = Math.min(Math.max(G.k * (G.d / d), 0.05), 40);
     const mid = [(a.x + b.x) / 2, (a.y + b.y) / 2], q = whWorld(mid[0], mid[1]);
     WH.cx += G.world[0] - q[0]; WH.cy += G.world[1] - q[1];
-    whRender(); return;
+    whCamera(); return;
   }
   const dx = e.clientX - G.x0, dy = e.clientY - G.y0;
   if (!G.moved && Math.hypot(dx, dy) < 7) return;
@@ -209,16 +216,21 @@ function whMove(e) {
   if (G.room) {
     const w = whWorld(e.clientX, e.clientY), s = sheets.find((x) => x.id === G.room.id);
     s.pos = [Math.round((G.room.x + w[0] - G.room.w0[0]) / 6) * 6, Math.round((G.room.y + w[1] - G.room.w0[1]) / 6) * 6];
-  } else { WH.cx = G.cx - dx * WH.k; WH.cy = G.cy - dy * WH.k; }
-  whRender();
+    whRender();
+  } else { WH.cx = G.cx - dx * WH.k; WH.cy = G.cy - dy * WH.k; whCamera(); }
 }
 function whUp(e) {
   WH.ptrs.delete(e.pointerId);
   const G = WH.gesture;
   if (!G) return;
-  if (G.type === "pinch") { if (WH.ptrs.size === 0) WH.gesture = null; return; }
+  if (G.type === "pinch") {
+    if (WH.ptrs.size === 1) { const [a] = [...WH.ptrs.values()]; WH.gesture = { type: "tap", x0: a.x, y0: a.y, cx: WH.cx, cy: WH.cy, moved: true }; }
+    else if (WH.ptrs.size === 0) { WH.gesture = null; whRender(); }
+    return;
+  }
   WH.gesture = null;
   if (G.room && G.moved) { save(); return; }
+  if (G.moved) { whRender(); return; }
   if (!G.moved && G.id && !WH.arrange) { whClose(); selectSheet(G.id); toast("Opened " + sheets.find((s) => s.id === G.id).name); }
 }
 

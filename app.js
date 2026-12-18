@@ -756,6 +756,9 @@ function bind() {
   $("#btnMeasure").onclick = () => mmOpen();
   $("#btnNew").onclick = () => { const name = prompt("Room name?", "New room"); if (!name) return; const s = newSheet(name); if (cur && cur.floor) s.floor = cur.floor; sheets.push(s); selectSheet(s.id); openEditor(); };
   $("#btnEdit").onclick = openEditor;
+  $("#mImport").onclick = () => { $("#dlgMore").close(); $("#fileIn").click(); };
+  $("#mExport").onclick = () => { $("#dlgMore").close(); exportJSON(); };
+  $("#mPrint").onclick = () => { $("#dlgMore").close(); $("#dlgPrint").showModal(); };
   $("#btnImport").onclick = () => $("#fileIn").click();
   $("#fileIn").onchange = (e) => { if (e.target.files[0]) importFile(e.target.files[0]); e.target.value = ""; };
   $("#btnExport").onclick = exportJSON;
