@@ -318,42 +318,100 @@ function setConn(state, text) {
   if (typeof MM !== "undefined" && MM.open) mmRender();
 }
 function bleSupported() { return !!(navigator.bluetooth && navigator.bluetooth.requestDevice); }
-async function connect() {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+async function connect(anyDevice) {
   if (ble.connected) { ble.wantConnected = false; try { ble.device.gatt.disconnect(); } catch (e) {} return; }
   if (!bleSupported()) { showBleWarn(); return; }
   try {
     setConn("busy", "Choose your GLM…");
-    const device = await navigator.bluetooth.requestDevice({
-      filters: [{ services: [GLM_SERVICE] }, { namePrefix: "GLM" }, { namePrefix: "Bosch" }],
-      optionalServices: [GLM_SERVICE],
-    });
+    const device = await navigator.bluetooth.requestDevice(anyDevice === true
+      ? { acceptAllDevices: true, optionalServices: [GLM_SERVICE] }
+      : { filters: [{ services: [GLM_SERVICE] }, { namePrefix: "GLM" }, { namePrefix: "Bosch" }], optionalServices: [GLM_SERVICE] });
+    log(`Picked "${device.name || "(no name)"}"`);
+    if (ble.device !== device) device.addEventListener("gattserverdisconnected", onDisconnected);
     ble.device = device; ble.wantConnected = true;
-    device.addEventListener("gattserverdisconnected", onDisconnected);
     await openGatt();
+    $("#bleHelp").classList.add("hidden");
   } catch (e) {
-    log("Connect failed: " + e.message);
-    setConn("off", e.name === "NotFoundError" ? "Not connected" : "Connect failed: " + e.message);
+    ble.wantConnected = false;
+    log("Connect failed: " + e.name + ": " + e.message);
+    if (e.name === "NotFoundError" && /cancel/i.test(e.message)) { setConn("off", "Not connected"); showBleHelp(null); return; }
+    setConn("off", "Connect failed");
+    showBleHelp(e);
   }
 }
 async function openGatt() {
-  setConn("busy", "Connecting to " + (ble.device.name || "GLM") + "…");
-  const server = await ble.device.gatt.connect();
-  const svc = await server.getPrimaryService(GLM_SERVICE);
-  const ch = await svc.getCharacteristic(GLM_CHAR);
-  ble.char = ch;
-  ch.addEventListener("characteristicvaluechanged", onPacket);
-  await ch.startNotifications();
-  try { await (ch.writeValueWithoutResponse ? ch.writeValueWithoutResponse(GLM_SYNC_ON) : ch.writeValue(GLM_SYNC_ON)); }
-  catch (e) { await ch.writeValue(GLM_SYNC_ON); }
-  ble.connected = true;
-  setConn("on", "Connected: " + (ble.device.name || "GLM"));
-  log("Connected, sync mode on");
-  keepAwake(true);
-  renderActive();
-  if (typeof mmOpen === "function") { if (MM.open) mmRender(); else mmOpen(); }
+  ble.connecting = true;
+  let lastErr;
+  try {
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      try {
+        setConn("busy", `Connecting to ${ble.device.name || "GLM"}…${attempt > 1 ? ` (try ${attempt} of 4)` : ""}`);
+        const server = await withTimeout(ble.device.gatt.connect(), 12000, "The GLM didn't answer in time");
+        log("GATT connected (try " + attempt + ")");
+        await sleep(500);
+        let svc;
+        try { svc = await server.getPrimaryService(GLM_SERVICE); }
+        catch (e) {
+          try { const all = await server.getPrimaryServices(); log("Services the GLM offered: " + (all.map((x) => x.uuid).join(", ") || "none")); } catch (e2) {}
+          throw e;
+        }
+        const ch = await svc.getCharacteristic(GLM_CHAR);
+        const pr = ch.properties || {};
+        log("Characteristic: " + ["read", "write", "writeWithoutResponse", "notify", "indicate"].filter((k) => pr[k]).join(", "));
+        if (ble.char && ble.char !== ch) ble.char.removeEventListener("characteristicvaluechanged", onPacket);
+        ch.removeEventListener("characteristicvaluechanged", onPacket);
+        ch.addEventListener("characteristicvaluechanged", onPacket);
+        ble.char = ch;
+        await ch.startNotifications();
+        log("Listening for measurements");
+        try {
+          if (pr.writeWithoutResponse && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(GLM_SYNC_ON);
+          else if (ch.writeValueWithResponse) await ch.writeValueWithResponse(GLM_SYNC_ON);
+          else await ch.writeValue(GLM_SYNC_ON);
+          log("Sync mode on");
+        } catch (e) { log("Sync command failed (" + e.message + "); readings may still arrive"); }
+        ble.connected = true;
+        setConn("on", "Connected: " + (ble.device.name || "GLM"));
+        keepAwake(true);
+        renderActive();
+        if (typeof mmOpen === "function") { if (MM.open) mmRender(); else mmOpen(); }
+        return;
+      } catch (e) {
+        lastErr = e;
+        log(`Try ${attempt} failed: ${e.name}: ${e.message}`);
+        try { ble.device.gatt.disconnect(); } catch (e2) {}
+        await sleep(700 * attempt);
+      }
+    }
+    throw lastErr;
+  } finally { ble.connecting = false; }
+}
+function showBleHelp(err) {
+  const box = $("#bleHelp");
+  const why = !err ? "No GLM was picked." :
+    err.name === "NotFoundError" ? "No matching GLM showed up in the list." :
+    err.name === "SecurityError" ? "The browser blocked Bluetooth here. Open the app from its https link in Chrome or Edge." :
+    `The GLM was found but the connection didn't hold (${esc(err.message)}).`;
+  box.innerHTML = `<b>${why}</b>
+    <ol>
+      <li>On the GLM 50 C, switch Bluetooth on so the Bluetooth symbol shows in the display. It switches itself off after a few minutes with nothing connected.</li>
+      <li>The GLM talks to one device at a time. Close the Bosch MeasureOn app and turn off Bluetooth on any phone that used it.</li>
+      <li>On Windows, don't pair the GLM in Settings. If it's listed under Bluetooth &amp; devices, remove it, then try again here.</li>
+      <li>Still stuck? Turn the GLM off and on, then tap Connect again.</li>
+    </ol>
+    <div class="helpbtns"><button id="bhRetry" class="primary">Try again</button><button id="bhAny">Show all nearby devices</button><button id="bhCopy">Copy Bluetooth log</button><button id="bhX">Hide</button></div>`;
+  box.classList.remove("hidden");
+  $("#bhRetry").onclick = () => connect();
+  $("#bhAny").onclick = () => connect(true);
+  $("#bhCopy").onclick = async () => { const t = $("#log").textContent; try { await navigator.clipboard.writeText(t); toast("Log copied"); } catch (e) { $("details.debug").open = true; toast("Open the log below and copy it"); } };
+  $("#bhX").onclick = () => box.classList.add("hidden");
+  if (typeof MM !== "undefined" && MM.open) mmClose();
 }
 async function onDisconnected() {
-  ble.connected = false; ble.char = null; keepAwake(false);
+  if (ble.connecting) return; // openGatt handles its own retries
+  ble.connected = false; keepAwake(false);
   log("Disconnected");
   if (ble.wantConnected) {
     setConn("busy", "Lost connection, reconnecting…");
@@ -595,7 +653,7 @@ function sheetPrintHTML(s, filled) {
 function selectSheet(id) { cur = sheets.find((s) => s.id === id) || sheets[0] || null; active = null; save(); renderAll(); if (cur) { const nb = nextBlank(); if (nb) setActive(nb[0], nb[1]); } }
 function bind() {
   $("#sheetSelect").onchange = (e) => selectSheet(e.target.value);
-  $("#btnConnect").onclick = connect;
+  $("#btnConnect").onclick = () => connect();
   $("#btnMeasure").onclick = () => mmOpen();
   $("#btnNew").onclick = () => { const name = prompt("Room name?", "New room"); if (!name) return; const s = newSheet(name); if (cur && cur.floor) s.floor = cur.floor; sheets.push(s); selectSheet(s.id); openEditor(); };
   $("#btnEdit").onclick = openEditor;
