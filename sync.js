@@ -10,7 +10,9 @@ const DBX = {
   st: Object.assign({ appKey: "zhw9d7gh5ter2k0", refresh: "", access: "", exp: 0, lastSync: 0, lastRev: "" }, load("glmws.dbx", {})),
   busy: false, timer: null, status: "", err: "",
 };
-if (!DBX.st.appKey) DBX.st.appKey = DBX_DEFAULT_KEY;
+if (DBX.st.appKey !== DBX_DEFAULT_KEY) { // an older or mistyped key: switch to the built-in one and sign in again
+  Object.assign(DBX.st, { appKey: DBX_DEFAULT_KEY, refresh: "", access: "", exp: 0 }); localStorage.setItem("glmws.dbx", JSON.stringify(DBX.st));
+}
 const redirectURI = () => location.origin + location.pathname;
 function dbxSave() { localStorage.setItem(DBX.KEY, JSON.stringify(DBX.st)); }
 function dbxLinked() { return !!(DBX.st.appKey && DBX.st.refresh); }
