@@ -12,7 +12,7 @@
 <body>
 <div id="app">
   <header class="top">
-    <div class="brand">Laser Measure Worksheet</div>
+    <div class="brand">Laser Measure Worksheet <small style="font-weight:400;color:#6b7280">v3</small></div>
     <select id="sheetSelect" aria-label="Worksheet"></select>
     <div class="menu">
       <button id="btnNew">New</button>
@@ -79,6 +79,7 @@
       <button type="button" id="btnDup">Duplicate this worksheet</button>
       <button type="button" id="btnRename">Rename</button>
       <button type="button" id="btnCsv">Export CSV (this room)</button>
+      <button type="button" id="btnPaste">Paste a worksheet or house file</button>
       <button type="button" id="btnExportAll">Export whole house (all rooms)</button>
       <button type="button" id="btnClearVals">Clear all measurements</button>
       <button type="button" id="btnDelete" class="danger">Delete worksheet</button>
@@ -99,7 +100,7 @@
   </form>
 </dialog>
 
-<input type="file" id="fileIn" accept=".json,application/json" hidden>
+<input type="file" id="fileIn" hidden>
 <div id="printArea"></div>
 <div id="toast"></div>
 <script src="app.js"></script>

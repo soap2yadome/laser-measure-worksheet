@@ -526,28 +526,31 @@ function exportCSV() {
 }
 function importFile(file) {
   const rd = new FileReader();
-  rd.onload = () => {
-    try {
-      const d = JSON.parse(rd.result);
-      let list;
-      if (d.format === "glm-house/1" && Array.isArray(d.sheets)) list = d.sheets;
-      else if (d.format === "glm-worksheet/1" && Array.isArray(d.items)) list = [d];
-      else throw new Error("Not a worksheet or house file");
-      const clash = list.filter((x) => sheets.some((s) => s.id === x.id));
-      let replace = true;
-      if (clash.length) replace = confirm(`${clash.length === 1 ? `"${clash[0].name}" is` : clash.length + " of these rooms are"} already here. Replace with the file's version? (Cancel keeps both.)`);
-      for (const x of list) {
-        delete x.summary; delete x.exported;
-        if (sheets.some((s) => s.id === x.id)) { if (replace) sheets = sheets.filter((s) => s.id !== x.id); else { x.id = uid(); x.name += " (imported)"; } }
-        x.items.forEach((i) => { i.vals = i.vals || {}; i.id = i.id || uid(); });
-        // drop the starter example once real rooms arrive
-        sheets = sheets.filter((s) => !(s.name === "Example room" && s.items.every((i) => !Object.keys(i.vals || {}).length)));
-        sheets.push(x);
-      }
-      selectSheet(list[0].id); toast(list.length === 1 ? "Imported " + list[0].name : `Imported ${list.length} rooms`);
-    } catch (e) { alert("Couldn't import: " + e.message); }
-  };
+  rd.onload = () => importText(rd.result, file.name);
+  rd.onerror = () => alert("Couldn't read that file: " + (rd.error && rd.error.message));
   rd.readAsText(file);
+}
+function importText(text, name) {
+  try {
+    text = String(text).replace(/^\uFEFF/, "").trim();
+    if (!text.startsWith("{")) throw new Error((name ? `"${name}" ` : "That ") + "isn't a JSON file. If it came from Dropbox, open it from the Files app or download it first.");
+    const d = JSON.parse(text);
+    let list;
+    if (d.format === "glm-house/1" && Array.isArray(d.sheets)) list = d.sheets;
+    else if (d.format === "glm-worksheet/1" && Array.isArray(d.items)) list = [d];
+    else throw new Error("Not a worksheet or house file");
+    const clash = list.filter((x) => sheets.some((s) => s.id === x.id));
+    let replace = true;
+    if (clash.length) replace = confirm(`${clash.length === 1 ? `"${clash[0].name}" is` : clash.length + " of these rooms are"} already here. Replace with the file's version? (Cancel keeps both.)`);
+    for (const x of list) {
+      delete x.summary; delete x.exported;
+      if (sheets.some((s) => s.id === x.id)) { if (replace) sheets = sheets.filter((s) => s.id !== x.id); else { x.id = uid(); x.name += " (imported)"; } }
+      x.items.forEach((i) => { i.vals = i.vals || {}; i.id = i.id || uid(); });
+      sheets = sheets.filter((s) => !(s.name === "Example room" && s.items.every((i) => !Object.keys(i.vals || {}).length)));
+      sheets.push(x);
+    }
+    selectSheet(list[0].id); toast(list.length === 1 ? "Imported " + list[0].name : `Imported ${list.length} rooms`);
+  } catch (e) { alert("Couldn't import: " + e.message); }
 }
 function printSheet(filled, all) {
   const list = all ? sheets : [cur];
@@ -607,6 +610,7 @@ function bind() {
   $("#btnDup").onclick = () => { const c = JSON.parse(JSON.stringify(cur)); c.id = uid(); c.name += " (copy)"; c.items.forEach((i) => (i.vals = {})); c.date = new Date().toISOString().slice(0, 10); sheets.push(c); $("#dlgMore").close(); selectSheet(c.id); toast("Copied with blank measurements"); };
   $("#btnRename").onclick = () => { const n = prompt("New name", cur.name); if (n) { cur.name = n; save(); renderAll(); } };
   $("#btnCsv").onclick = exportCSV;
+  $("#btnPaste").onclick = () => { const t = prompt("Paste the whole file's text here"); if (t) { $("#dlgMore").close(); importText(t); } };
   $("#btnClearVals").onclick = () => { if (confirm("Clear every measurement on this worksheet?")) { cur.items.forEach((i) => (i.vals = {})); undoStack = []; save(); $("#dlgMore").close(); selectSheet(cur.id); } };
   $("#btnDelete").onclick = () => { if (!confirm(`Delete "${cur.name}"? Export it first if you want a copy.`)) return; sheets = sheets.filter((s) => s.id !== cur.id); if (!sheets.length) sheets.push(rectSheet("Example room", 144, 120)); $("#dlgMore").close(); selectSheet(sheets[0].id); };
   $("#metaDate").onchange = (e) => { cur.date = e.target.value; save(); };
